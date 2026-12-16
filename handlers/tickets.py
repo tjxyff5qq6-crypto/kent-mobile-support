@@ -46,6 +46,7 @@ async def begin_ticket(callback: CallbackQuery, state: FSMContext) -> None:
         await callback.answer("Неизвестная категория", show_alert=True)
         return
 
+    await callback.answer()
     await state.clear()
     await state.update_data(category_key=key, category=category)
     await state.set_state(TicketForm.waiting_for_nick)
@@ -56,7 +57,6 @@ async def begin_ticket(callback: CallbackQuery, state: FSMContext) -> None:
         callback.from_user.id,
     )
 
-    await callback.answer()
     if callback.message:
         await callback.message.answer(
             f"📨 <b>Новое обращение: {html.escape(category)}</b>\n\n"
@@ -80,12 +80,12 @@ async def continue_ticket(callback: CallbackQuery, state: FSMContext) -> None:
     if not data.get("category"):
         await callback.answer("Начните создание обращения заново.", show_alert=True)
         return
+    await callback.answer()
     pool = get_pool()
     nick = await pool.fetchval(
         "SELECT game_nick FROM users WHERE telegram_id = $1",
         callback.from_user.id,
     )
-    await callback.answer()
     if callback.message:
         if nick:
             await state.update_data(game_nick=nick)
