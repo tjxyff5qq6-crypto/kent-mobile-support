@@ -55,20 +55,17 @@ async def profile_handler(callback: CallbackQuery) -> None:
         )
     if row is None:
         if callback.message:
-            await callback.message.answer("Сначала отправьте /start")
-        return
-    username = f"@{row['username']}" if row["username"] else "не указан"
-    game_nick = row["game_nick"] or "не указан"
-    created = row["created_at"].strftime("%d.%m.%Y")
-    if callback.message:
         await callback.message.answer(
-            "👤 <b>Ваш профиль</b>\n\n"
-            f"Telegram ID: <code>{row['telegram_id']}</code>\n"
-            f"Имя: {html.escape(row['first_name'])}\nИмя пользователя: {html.escape(username)}\n"
-            f"Игровой ник: {html.escape(game_nick)}\nДата регистрации: {created}\n\n"
-            f"Всего обращений: {row['total_tickets']}\n"
-            f"Решённых обращений: {row['completed_tickets']}\n\n"
-            "Изменение игрового ника добавим в следующем этапе."
+            "👤 <b>Ваш профиль</b>\\n\\n"
+            f"Telegram ID: <code>{row['telegram_id']}</code>\\n"
+            f"Имя: {html.escape(row['first_name'])}\\nИмя пользователя: {html.escape(username)}\\n"
+            f"Игровой ник: {html.escape(game_nick)}\\nДата регистрации: {created}\\n\\n"
+            f"Всего обращений: {row['total_tickets']}\\n"
+            f"Решённых обращений: {row['completed_tickets']}",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="✏️ Изменить игровой ник", callback_data="profile:edit_nick")],
+                [InlineKeyboardButton(text="⬅️ Главное меню", callback_data="main_menu")],
+            ]),
         )
 
 
