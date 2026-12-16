@@ -1,0 +1,314 @@
+import html
+import logging
+
+from aiogram import F, Router
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
+
+from config import load_settings
+from database.connection import get_pool
+
+router = Router()
+logger = logging.getLogger(__name__)
+
+STATUS_LABELS = {
+    "new": "Новая",
+    "in_progress": "В работе",
+    "waiting": "Ожидает пользователя",
+    "resolved": "Решена",
+    "rejected": "Отклонена",
+    "closed": "Закрыта",
+}
+ACTIVE_STATUSES = ("new", "in_progress", "waiting")
+
+
+class StaffReply(StatesGroup):
+    waiting_for_text = State()
+
+
+async def _is_staff(user_id: int) -> bool:
+    settings = load_settings()
+    if user_id in settings.owner_ids:
+        return True
+    pool = get_pool()
+    role = await pool.fetchval(
+        "SELECT role FROM staff WHERE telegram_id = $1",
+        user_id,
+    )
+    return role in ("owner", "admin", "specialist")
+
+
+def _ticket_keyboard(ticket_id: int, status: str, assigned_to: int | None) -> InlineKeyboardMarkup:
+    rows = []
+    if status == "new" and assigned_to is None:
+        rows.append([InlineKeyboardButton(
+            text="🙋 Взять в работу",
+            callback_data=f"staff:take:{ticket_id}",
+        )])
+    elif status in ACTIVE_STATUSES and assigned_to is not None:
+        rows.append([InlineKeyboardButton(
+            text="✉️ Ответить пользователю",
+            callback_data=f"staff:reply:{ticket_id}",
+        )])
+        rows.append([
+            InlineKeyboardButton(text="⏳ Ждём пользователя", callback_data=f"staff:status:{ticket_id}:waiting"),
+            InlineKeyboardButton(text="✅ Решено", callback_data=f"staff:status:{ticket_id}:resolved"),
+        ])
+        rows.append([
+            InlineKeyboardButton(text="❌ Отклонить", callback_data=f"staff:status:{ticket_id}:rejected"),
+            InlineKeyboardButton(text="🔒 Закрыть", callback_data=f"staff:status:{ticket_id}:closed"),
+        ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def _refresh_card(bot, ticket_id: int) -> None:
+    pool = get_pool()
+    row = await pool.fetchrow(
+        """SELECT t.id, t.user_id, t.category, t.subject, t.description,
+                  t.status, t.assigned_to, t.staff_chat_id, t.staff_message_id,
+                  u.game_nick
+           FROM tickets t
+           LEFT JOIN users u ON u.telegram_id = t.user_id
+           WHERE t.id = $1""",
+        ticket_id,
+    )
+    if row is None or not row["staff_chat_id"] or not row["staff_message_id"]:
+        return
+
+    assignee = f"<code>{row['assigned_to']}</code>" if row["assigned_to"] else "не назначен"
+    text = (
+        f"📨 <b>Обращение #{row['id']}</b>\n\n"
+        f"Категория: <b>{html.escape(row['category'])}</b>\n"
+        f"Пользователь: <code>{row['user_id']}</code>\n"
+        f"Игровой ник: <b>{html.escape(row['game_nick'] or 'не указан')}</b>\n"
+        f"Тема: <b>{html.escape(row['subject'])}</b>\n\n"
+        f"{html.escape(row['description'])}\n\n"
+        f"Статус: <b>{STATUS_LABELS.get(row['status'], row['status'])}</b>\n"
+        f"Ответственный: {assignee}"
+    )
+    await bot.edit_message_text(
+        chat_id=row["staff_chat_id"],
+        message_id=row["staff_message_id"],
+        text=text,
+        reply_markup=_ticket_keyboard(row["id"], row["status"], row["assigned_to"]),
+    )
+
+
+@router.callback_query(F.data.startswith("staff:"))
+async def staff_ticket_action(callback: CallbackQuery, state: FSMContext) -> None:
+    if not await _is_staff(callback.from_user.id):
+        await callback.answer("У вас нет доступа к управлению обращениями.", show_alert=True)
+        return
+
+    parts = (callback.data or "").split(":")
+    if len(parts) < 3:
+        await callback.answer("Некорректная команда.", show_alert=True)
+        return
+
+    action = parts[1]
+    try:
+        ticket_id = int(parts[2])
+    except ValueError:
+        await callback.answer("Некорректный номер обращения.", show_alert=True)
+        return
+
+    pool = get_pool()
+    if action == "take":
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                row = await conn.fetchrow(
+                    """UPDATE tickets
+                       SET assigned_to = $1, status = 'in_progress', updated_at = NOW()
+                       WHERE id = $2 AND assigned_to IS NULL AND status = 'new'
+                       RETURNING id, user_id""",
+                    callback.from_user.id, ticket_id,
+                )
+                if row:
+                    await conn.execute(
+                        """INSERT INTO ticket_status_history
+                           (ticket_id, old_status, new_status, changed_by)
+                           VALUES ($1, 'new', 'in_progress', $2)""",
+                        ticket_id, callback.from_user.id,
+                    )
+                    await conn.execute(
+                        """INSERT INTO audit_logs (actor_id, action, ticket_id, details)
+                           VALUES ($1, 'ticket_taken', $2, jsonb_build_object('assigned_to', $1))""",
+                        callback.from_user.id, ticket_id,
+                    )
+        if not row:
+            current = await pool.fetchrow(
+                "SELECT assigned_to, status FROM tickets WHERE id = $1",
+                ticket_id,
+            )
+            if current is None:
+                await callback.answer("Обращение не найдено.", show_alert=True)
+            elif current["assigned_to"] == callback.from_user.id:
+                await callback.answer("Это обращение уже назначено вам.")
+            else:
+                await callback.answer("Обращение уже взято другим сотрудником или больше не новое.", show_alert=True)
+            return
+        await _refresh_card(callback.bot, ticket_id)
+        await callback.answer("Обращение назначено вам.")
+        return
+
+    if action == "reply":
+        row = await pool.fetchrow(
+            "SELECT assigned_to, status FROM tickets WHERE id = $1",
+            ticket_id,
+        )
+        if row is None:
+            await callback.answer("Обращение не найдено.", show_alert=True)
+            return
+        if row["assigned_to"] != callback.from_user.id:
+            await callback.answer("Ответить может только назначенный сотрудник.", show_alert=True)
+            return
+        if row["status"] not in ACTIVE_STATUSES:
+            await callback.answer("Обращение уже закрыто.", show_alert=True)
+            return
+        await state.clear()
+        await state.update_data(ticket_id=ticket_id)
+        await state.set_state(StaffReply.waiting_for_text)
+        try:
+            await callback.bot.send_message(
+                callback.from_user.id,
+                f"✉️ Напишите ответ для пользователя по обращению <b>#{ticket_id}</b>.\n\n"
+                "Сообщение будет отправлено от имени KENT MOBILE. "
+                "Для отмены отправьте /cancel.",
+            )
+            await callback.answer("Откройте личный чат с ботом — там можно написать ответ.")
+        except Exception:
+            await state.clear()
+            await callback.answer(
+                "Не удалось написать вам в личные сообщения. Откройте бота и отправьте /start, затем повторите.",
+                show_alert=True,
+            )
+        return
+
+    if action == "status" and len(parts) == 4:
+        new_status = parts[3]
+        if new_status not in ("waiting", "resolved", "rejected", "closed"):
+            await callback.answer("Недопустимый статус.", show_alert=True)
+            return
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                current = await conn.fetchrow(
+                    "SELECT status, assigned_to FROM tickets WHERE id = $1 FOR UPDATE",
+                    ticket_id,
+                )
+                if current is None:
+                    await callback.answer("Обращение не найдено.", show_alert=True)
+                    return
+                if current["status"] not in ACTIVE_STATUSES:
+                    await callback.answer("Обращение уже закрыто.", show_alert=True)
+                    return
+                if current["assigned_to"] != callback.from_user.id:
+                    await callback.answer("Изменить статус может только назначенный сотрудник.", show_alert=True)
+                    return
+                old_status = current["status"]
+                closed_at = "NOW()" if new_status in ("resolved", "rejected", "closed") else "NULL"
+                await conn.execute(
+                    f"""UPDATE tickets SET status = $1, updated_at = NOW(),
+                        closed_at = {closed_at} WHERE id = $2""",
+                    new_status, ticket_id,
+                )
+                await conn.execute(
+                    """INSERT INTO ticket_status_history
+                       (ticket_id, old_status, new_status, changed_by)
+                       VALUES ($1, $2, $3, $4)""",
+                    ticket_id, old_status, new_status, callback.from_user.id,
+                )
+                await conn.execute(
+                    """INSERT INTO audit_logs (actor_id, action, ticket_id, details)
+                       VALUES ($1, 'ticket_status_changed', $2,
+                               jsonb_build_object('old_status', $3, 'new_status', $4))""",
+                    callback.from_user.id, ticket_id, old_status, new_status,
+                )
+        await _refresh_card(callback.bot, ticket_id)
+        await callback.answer(f"Статус: {STATUS_LABELS[new_status]}.")
+        ticket_user_id = await pool.fetchval("SELECT user_id FROM tickets WHERE id = $1", ticket_id)
+        try:
+            await callback.bot.send_message(
+                ticket_user_id,
+                f"📨 Обновление по обращению <b>#{ticket_id}</b>.\n"
+                f"Новый статус: <b>{STATUS_LABELS[new_status]}</b>.",
+            )
+        except Exception:
+            logger.exception("Could not notify user %s about ticket #%s status", ticket_user_id, ticket_id)
+        return
+
+    await callback.answer("Неизвестное действие.", show_alert=True)
+
+
+@router.message(StaffReply.waiting_for_text)
+async def send_staff_reply(message: Message, state: FSMContext) -> None:
+    staff_id = message.from_user.id
+    if not await _is_staff(staff_id):
+        await state.clear()
+        await message.answer("У вас нет доступа к управлению обращениями.")
+        return
+
+    body = (message.text or "").strip()
+    if body == "/cancel":
+        await state.clear()
+        await message.answer("Отправка ответа отменена.")
+        return
+    if not body or len(body) > 4000:
+        await message.answer("Ответ должен содержать от 1 до 4000 символов. Попробуйте ещё раз.")
+        return
+
+    data = await state.get_data()
+    ticket_id = data.get("ticket_id")
+    if not ticket_id:
+        await state.clear()
+        await message.answer("Не найдено обращение для ответа. Повторите действие из STAFF-канала.")
+        return
+
+    pool = get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            ticket = await conn.fetchrow(
+                "SELECT user_id, assigned_to, status FROM tickets WHERE id = $1 FOR UPDATE",
+                ticket_id,
+            )
+            if ticket is None or ticket["assigned_to"] != staff_id or ticket["status"] not in ACTIVE_STATUSES:
+                await state.clear()
+                await message.answer("Обращение уже изменилось или больше не назначено вам.")
+                return
+            await conn.execute(
+                """INSERT INTO ticket_messages (ticket_id, sender_id, sender_role, body)
+                   VALUES ($1, $2, 'staff', $3)""",
+                ticket_id, staff_id, body,
+            )
+            await conn.execute(
+                "UPDATE tickets SET updated_at = NOW() WHERE id = $1",
+                ticket_id,
+            )
+            await conn.execute(
+                """INSERT INTO audit_logs (actor_id, action, ticket_id, details)
+                   VALUES ($1, 'ticket_reply_sent', $2, jsonb_build_object('length', $3))""",
+                staff_id, ticket_id, len(body),
+            )
+
+    delivered = True
+    try:
+        await message.bot.send_message(
+            ticket["user_id"],
+            f"💬 <b>Ответ поддержки KENT MOBILE</b>\n"
+            f"Обращение <b>#{ticket_id}</b>\n\n{html.escape(body)}",
+        )
+    except Exception:
+        delivered = False
+        logger.exception("Could not deliver staff reply for ticket #%s", ticket_id)
+
+    await state.clear()
+    await message.answer(
+        f"✅ Ответ сохранён в истории обращения #{ticket_id}."
+        + ("\nПользователь уведомлён." if delivered else
+           "\n⚠️ Не удалось доставить сообщение пользователю. Ответ сохранён в истории.")
+    )
