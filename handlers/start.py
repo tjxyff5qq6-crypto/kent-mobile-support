@@ -80,3 +80,13 @@ async def information_handler(callback: CallbackQuery) -> None:
         )
 
 
+
+
+@router.callback_query(F.data == "main_menu")
+async def main_menu_handler(callback: CallbackQuery) -> None:
+    await callback.answer()
+    if callback.message:
+        await callback.message.answer(
+            "🚀 <b>KENT MOBILE</b>\n\nЦентр технической поддержки.\nВыберите нужный раздел:",
+            reply_markup=main_menu(),
+        )
