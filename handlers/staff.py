@@ -257,10 +257,26 @@ async def staff_ticket_action(callback: CallbackQuery, state: FSMContext) -> Non
             await _staff_notice(callback, f"Статус: {STATUS_LABELS[new_status]}.")
 
         try:
+            rating_keyboard = None
+            if new_status in ("resolved", "closed"):
+                rating_keyboard = InlineKeyboardMarkup(inline_keyboard=[
+                    [
+                        InlineKeyboardButton(
+                            text=f"{rating} ⭐",
+                            callback_data=f"ticket:rate:{ticket_id}:{rating}",
+                        )
+                        for rating in range(1, 6)
+                    ]
+                ])
             await callback.bot.send_message(
                 ticket_user_id,
                 f"📨 Обновление по обращению <b>#{ticket_id}</b>.\n"
-                f"Новый статус: <b>{STATUS_LABELS[new_status]}</b>.",
+                f"Новый статус: <b>{STATUS_LABELS[new_status]}</b>."
+                + (
+                    "\n\nОцените, пожалуйста, качество помощи:"
+                    if rating_keyboard else ""
+                ),
+                reply_markup=rating_keyboard,
             )
         except Exception:
             logger.exception("Could not notify user %s about ticket #%s status", ticket_user_id, ticket_id)
