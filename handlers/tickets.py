@@ -2,7 +2,7 @@ import html
 import logging
 
 from aiogram import F, Router
-from aiogram.filters import Command
+from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
@@ -280,7 +280,15 @@ async def cancel_ticket(callback: CallbackQuery, state: FSMContext) -> None:
         await callback.message.answer("Создание обращения отменено. Вы можете начать заново из главного меню.")
 
 
-@router.message(Command("cancel"))
+@router.message(
+    StateFilter(
+        TicketForm.waiting_for_nick,
+        TicketForm.waiting_for_subject,
+        TicketForm.waiting_for_description,
+        TicketForm.waiting_for_confirmation,
+    ),
+    Command("cancel"),
+)
 async def cancel_ticket_command(message: Message, state: FSMContext) -> None:
     await state.clear()
     await message.answer("Черновик обращения отменён.")
