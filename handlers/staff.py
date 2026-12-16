@@ -33,6 +33,13 @@ class StaffReply(StatesGroup):
     waiting_for_text = State()
 
 
+async def _staff_notice(callback: CallbackQuery, text: str, show_alert: bool = False) -> None:
+    try:
+        await callback.bot.send_message(callback.from_user.id, text)
+    except Exception:
+        logger.info("Could not send staff notice to user %s", callback.from_user.id)
+
+
 async def _is_staff(user_id: int) -> bool:
     settings = load_settings()
     if user_id in settings.owner_ids:
@@ -103,20 +110,21 @@ async def _refresh_card(bot, ticket_id: int) -> None:
 
 @router.callback_query(F.data.startswith("staff:"))
 async def staff_ticket_action(callback: CallbackQuery, state: FSMContext) -> None:
+    await callback.answer()
     if not await _is_staff(callback.from_user.id):
-        await callback.answer("У вас нет доступа к управлению обращениями.", show_alert=True)
+        await _staff_notice(callback, "У вас нет доступа к управлению обращениями.", show_alert=True)
         return
 
     parts = (callback.data or "").split(":")
     if len(parts) < 3:
-        await callback.answer("Некорректная команда.", show_alert=True)
+        await _staff_notice(callback, "Некорректная команда.", show_alert=True)
         return
 
     action = parts[1]
     try:
         ticket_id = int(parts[2])
     except ValueError:
-        await callback.answer("Некорректный номер обращения.", show_alert=True)
+        await _staff_notice(callback, "Некорректный номер обращения.", show_alert=True)
         return
 
     pool = get_pool()
@@ -148,14 +156,14 @@ async def staff_ticket_action(callback: CallbackQuery, state: FSMContext) -> Non
                 ticket_id,
             )
             if current is None:
-                await callback.answer("Обращение не найдено.", show_alert=True)
+                await _staff_notice(callback, "Обращение не найдено.", show_alert=True)
             elif current["assigned_to"] == callback.from_user.id:
-                await callback.answer("Это обращение уже назначено вам.")
+                await _staff_notice(callback, "Это обращение уже назначено вам.")
             else:
-                await callback.answer("Обращение уже взято другим сотрудником или больше не новое.", show_alert=True)
+                await _staff_notice(callback, "Обращение уже взято другим сотрудником или больше не новое.", show_alert=True)
             return
         await _refresh_card(callback.bot, ticket_id)
-        await callback.answer("Обращение назначено вам.")
+        await _staff_notice(callback, "Обращение назначено вам.")
         return
 
     if action == "reply":
@@ -164,13 +172,13 @@ async def staff_ticket_action(callback: CallbackQuery, state: FSMContext) -> Non
             ticket_id,
         )
         if row is None:
-            await callback.answer("Обращение не найдено.", show_alert=True)
+            await _staff_notice(callback, "Обращение не найдено.", show_alert=True)
             return
         if row["assigned_to"] != callback.from_user.id:
-            await callback.answer("Ответить может только назначенный сотрудник.", show_alert=True)
+            await _staff_notice(callback, "Ответить может только назначенный сотрудник.", show_alert=True)
             return
         if row["status"] not in ACTIVE_STATUSES:
-            await callback.answer("Обращение уже закрыто.", show_alert=True)
+            await _staff_notice(callback, "Обращение уже закрыто.", show_alert=True)
             return
         # Callback comes from the staff channel; the reply is typed in private chat.
         # Use the same private-chat FSM key that the incoming message will use.
@@ -192,10 +200,10 @@ async def staff_ticket_action(callback: CallbackQuery, state: FSMContext) -> Non
                 "Сообщение будет отправлено от имени KENT MOBILE. "
                 "Для отмены отправьте /cancel.",
             )
-            await callback.answer("Откройте личный чат с ботом — там можно написать ответ.")
+            # The private prompt itself confirms that reply mode is ready.
         except Exception:
             await private_state.clear()
-            await callback.answer(
+            await _staff_notice(callback, 
                 "Не удалось написать вам в личные сообщения. Откройте бота и отправьте /start, затем повторите.",
                 show_alert=True,
             )
@@ -204,7 +212,7 @@ async def staff_ticket_action(callback: CallbackQuery, state: FSMContext) -> Non
     if action == "status" and len(parts) == 4:
         new_status = parts[3]
         if new_status not in ("waiting", "resolved", "rejected", "closed"):
-            await callback.answer("Недопустимый статус.", show_alert=True)
+            await _staff_notice(callback, "Недопустимый статус.", show_alert=True)
             return
         async with pool.acquire() as conn:
             async with conn.transaction():
@@ -213,13 +221,13 @@ async def staff_ticket_action(callback: CallbackQuery, state: FSMContext) -> Non
                     ticket_id,
                 )
                 if current is None:
-                    await callback.answer("Обращение не найдено.", show_alert=True)
+                    await _staff_notice(callback, "Обращение не найдено.", show_alert=True)
                     return
                 if current["status"] not in ACTIVE_STATUSES:
-                    await callback.answer("Обращение уже закрыто.", show_alert=True)
+                    await _staff_notice(callback, "Обращение уже закрыто.", show_alert=True)
                     return
                 if current["assigned_to"] != callback.from_user.id:
-                    await callback.answer("Изменить статус может только назначенный сотрудник.", show_alert=True)
+                    await _staff_notice(callback, "Изменить статус может только назначенный сотрудник.", show_alert=True)
                     return
                 old_status = current["status"]
                 closed_at = "NOW()" if new_status in ("resolved", "rejected", "closed") else "NULL"
@@ -241,7 +249,7 @@ async def staff_ticket_action(callback: CallbackQuery, state: FSMContext) -> Non
                     callback.from_user.id, ticket_id, old_status, new_status,
                 )
         await _refresh_card(callback.bot, ticket_id)
-        await callback.answer(f"Статус: {STATUS_LABELS[new_status]}.")
+        await _staff_notice(callback, f"Статус: {STATUS_LABELS[new_status]}.")
         ticket_user_id = await pool.fetchval("SELECT user_id FROM tickets WHERE id = $1", ticket_id)
         try:
             await callback.bot.send_message(
@@ -253,7 +261,7 @@ async def staff_ticket_action(callback: CallbackQuery, state: FSMContext) -> Non
             logger.exception("Could not notify user %s about ticket #%s status", ticket_user_id, ticket_id)
         return
 
-    await callback.answer("Неизвестное действие.", show_alert=True)
+    await _staff_notice(callback, "Неизвестное действие.", show_alert=True)
 
 
 @router.message(StaffReply.waiting_for_text)
