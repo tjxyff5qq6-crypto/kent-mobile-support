@@ -310,7 +310,7 @@ async def send_staff_reply(message: Message, state: FSMContext) -> None:
             )
             await conn.execute(
                 """INSERT INTO audit_logs (actor_id, action, ticket_id, details)
-                   VALUES ($1, 'ticket_reply_sent', $2, jsonb_build_object('length', $3))""",
+                   VALUES ($1, 'ticket_reply_sent', $2, jsonb_build_object('length', $3::integer))""",
                 staff_id, ticket_id, len(body),
             )
 
