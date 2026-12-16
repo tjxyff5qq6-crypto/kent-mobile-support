@@ -523,3 +523,61 @@ async def save_ticket_reply(message: Message, state: FSMContext) -> None:
         + (" Сотрудники уведомлены." if delivered else
            "\n⚠️ Сообщение сохранено, но уведомление сотрудникам не доставлено.")
     )
+
+@router.callback_query(F.data.startswith("ticket:rate:"))
+async def rate_ticket(callback: CallbackQuery) -> None:
+    await callback.answer()
+    parts = (callback.data or "").split(":")
+    try:
+        ticket_id = int(parts[2])
+        rating = int(parts[3])
+    except (ValueError, IndexError):
+        if callback.message:
+            await callback.message.answer("Некорректная оценка.")
+        return
+
+    if rating not in range(1, 6):
+        if callback.message:
+            await callback.message.answer("Оценка должна быть от 1 до 5.")
+        return
+
+    pool = get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            ticket = await conn.fetchrow(
+                """SELECT status, assigned_to
+                   FROM tickets WHERE id = $1 AND user_id = $2 FOR UPDATE""",
+                ticket_id, callback.from_user.id,
+            )
+            if ticket is None:
+                if callback.message:
+                    await callback.message.answer("Обращение не найдено.")
+                return
+            if ticket["status"] not in ("resolved", "closed"):
+                if callback.message:
+                    await callback.message.answer("Оценить можно только решённое или закрытое обращение.")
+                return
+
+            inserted = await conn.fetchval(
+                """INSERT INTO ticket_ratings (ticket_id, user_id, staff_id, rating)
+                   VALUES ($1, $2, $3, $4)
+                   ON CONFLICT (ticket_id) DO NOTHING
+                   RETURNING ticket_id""",
+                ticket_id, callback.from_user.id, ticket["assigned_to"], rating,
+            )
+            if inserted:
+                await conn.execute(
+                    """INSERT INTO audit_logs (actor_id, action, ticket_id, details)
+                       VALUES ($1, 'ticket_rated', $2, jsonb_build_object('rating', $3::integer))""",
+                    callback.from_user.id, ticket_id, rating,
+                )
+
+    if callback.message:
+        if inserted:
+            stars = "⭐" * rating
+            await callback.message.answer(
+                f"Спасибо! Ваша оценка обращения #{ticket_id}: {stars} ({rating}/5)."
+            )
+        else:
+            await callback.message.answer("Вы уже оценили это обращение. Спасибо!")
+
