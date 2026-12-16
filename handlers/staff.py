@@ -249,8 +249,13 @@ async def staff_ticket_action(callback: CallbackQuery, state: FSMContext) -> Non
                     callback.from_user.id, ticket_id, old_status, new_status,
                 )
         await _refresh_card(callback.bot, ticket_id)
-        await _staff_notice(callback, f"Статус: {STATUS_LABELS[new_status]}.")
         ticket_user_id = await pool.fetchval("SELECT user_id FROM tickets WHERE id = $1", ticket_id)
+
+        # If the staff member is also the ticket author, avoid sending two
+        # status messages to the same Telegram chat.
+        if ticket_user_id != callback.from_user.id:
+            await _staff_notice(callback, f"Статус: {STATUS_LABELS[new_status]}.")
+
         try:
             await callback.bot.send_message(
                 ticket_user_id,
