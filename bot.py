@@ -12,6 +12,7 @@ from config import load_settings
 from database.connection import connect, close
 from handlers.start import router as start_router
 from handlers.tickets import router as tickets_router
+from handlers.staff import router as staff_router
 
 
 async def main() -> None:
@@ -38,6 +39,7 @@ async def main() -> None:
     dp = Dispatcher()
     dp.include_router(start_router)
     dp.include_router(tickets_router)
+    dp.include_router(staff_router)
 
     webhook_path = f"/telegram/{webhook_secret}"
     webhook_url = f"{public_url}{webhook_path}"
