@@ -10,6 +10,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from config import load_settings
 from database.connection import get_pool
 from keyboards.main import CATEGORIES
+from handlers.staff import _ticket_keyboard
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -242,7 +243,11 @@ async def submit_ticket(callback: CallbackQuery, state: FSMContext) -> None:
                     f"{html.escape(data['description'])}\n\n"
                     "Статус: Новая"
                 )
-                sent = await callback.bot.send_message(settings.staff_channel_id, staff_text)
+                sent = await callback.bot.send_message(
+                    settings.staff_channel_id,
+                    staff_text,
+                    reply_markup=_ticket_keyboard(ticket_id, "new", None),
+                )
                 await pool.execute(
                     "UPDATE tickets SET staff_chat_id = $1, staff_message_id = $2 WHERE id = $3",
                     sent.chat.id, sent.message_id, ticket_id,
