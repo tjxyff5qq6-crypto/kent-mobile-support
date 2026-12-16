@@ -4,6 +4,7 @@ import logging
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
+from aiogram.fsm.storage.base import StorageKey
 from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
@@ -171,19 +172,29 @@ async def staff_ticket_action(callback: CallbackQuery, state: FSMContext) -> Non
         if row["status"] not in ACTIVE_STATUSES:
             await callback.answer("Обращение уже закрыто.", show_alert=True)
             return
-        await state.clear()
-        await state.update_data(ticket_id=ticket_id)
-        await state.set_state(StaffReply.waiting_for_text)
+        # Callback comes from the staff channel; the reply is typed in private chat.
+        # Use the same private-chat FSM key that the incoming message will use.
+        private_state = FSMContext(
+            storage=state.storage,
+            key=StorageKey(
+                bot_id=callback.bot.id,
+                chat_id=callback.from_user.id,
+                user_id=callback.from_user.id,
+            ),
+        )
+        await private_state.clear()
+        await private_state.update_data(ticket_id=ticket_id)
+        await private_state.set_state(StaffReply.waiting_for_text)
         try:
             await callback.bot.send_message(
                 callback.from_user.id,
-                f"✉️ Напишите ответ для пользователя по обращению <b>#{ticket_id}</b>.\n\n"
+                f"✉️ Напишите ответ для пользователя по обращению <b>#{ticket_id}</b>.\\n\\n"
                 "Сообщение будет отправлено от имени KENT MOBILE. "
                 "Для отмены отправьте /cancel.",
             )
             await callback.answer("Откройте личный чат с ботом — там можно написать ответ.")
         except Exception:
-            await state.clear()
+            await private_state.clear()
             await callback.answer(
                 "Не удалось написать вам в личные сообщения. Откройте бота и отправьте /start, затем повторите.",
                 show_alert=True,
