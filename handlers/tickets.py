@@ -169,7 +169,7 @@ async def submit_ticket(callback: CallbackQuery, state: FSMContext) -> None:
         await state.clear()
         return
 
-    await callback.answer("Сохраняю обращение…")
+    await callback.answer()
     user_id = callback.from_user.id
     pool = get_pool()
 
@@ -259,10 +259,12 @@ async def submit_ticket(callback: CallbackQuery, state: FSMContext) -> None:
             )
             await callback.message.answer(notice)
     except ValueError as exc:
-        await callback.answer(str(exc), show_alert=True)
+        if callback.message:
+            await callback.message.answer(f"⚠️ {html.escape(str(exc))}")
     except Exception:
         logger.exception("Could not create ticket for user %s", user_id)
-        await callback.answer("Не удалось сохранить обращение. Попробуйте позже.", show_alert=True)
+        if callback.message:
+            await callback.message.answer("⚠️ Не удалось сохранить обращение. Попробуйте позже.")
 
 
 @router.callback_query(F.data == "ticket:cancel")
