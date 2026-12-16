@@ -7,6 +7,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.types import Update
+from aiogram.exceptions import TelegramBadRequest
 
 from config import load_settings
 from database.connection import connect, close
@@ -53,7 +54,20 @@ async def main() -> None:
         try:
             data = await request.json()
             update = Update.model_validate(data, context={"bot": bot})
-            await dp.feed_update(bot, update)
+            try:
+                await dp.feed_update(bot, update)
+            except TelegramBadRequest as exc:
+                error_text = str(exc).lower()
+                if update.callback_query is not None and (
+                    "query is too old" in error_text or "query id is invalid" in error_text
+                ):
+                    logging.warning(
+                        "Ignoring expired callback query from user %s: %s",
+                        update.callback_query.from_user.id,
+                        exc,
+                    )
+                    return web.Response(text="OK")
+                raise
         except (ValueError, TypeError):
             logging.exception("Invalid Telegram update")
             raise web.HTTPBadRequest(text="Invalid update")
