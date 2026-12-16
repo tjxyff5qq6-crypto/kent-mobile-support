@@ -80,8 +80,3 @@ async def information_handler(callback: CallbackQuery) -> None:
         )
 
 
-@router.callback_query(F.data == "my_tickets")
-async def my_tickets_placeholder(callback: CallbackQuery) -> None:
-    await callback.answer()
-    if callback.message:
-        await callback.message.answer("Раздел «Мои обращения» подключим следующим этапом.")
