@@ -483,18 +483,39 @@ async def save_ticket_reply(message: Message, state: FSMContext) -> None:
             )
 
     delivered = False
-    if ticket["staff_chat_id"]:
+    settings = load_settings()
+    target_chat_id = ticket["staff_chat_id"] or settings.staff_channel_id
+    if target_chat_id:
+        notification_text = (
+            f"💬 <b>Новое сообщение по обращению #{ticket_id}</b>\n"
+            f"Пользователь: <code>{message.from_user.id}</code>\n\n"
+            f"{html.escape(body)}"
+        )
         try:
-            await message.bot.send_message(
-                ticket["staff_chat_id"],
-                f"💬 <b>Новое сообщение по обращению #{ticket_id}</b>\n"
-                f"Пользователь: <code>{message.from_user.id}</code>\n\n"
-                f"{html.escape(body)}",
-                reply_to_message_id=ticket["staff_message_id"],
-            )
+            # Reply to the original staff card when its message reference is available.
+            if ticket["staff_message_id"] and ticket["staff_chat_id"]:
+                try:
+                    await message.bot.send_message(
+                        target_chat_id,
+                        notification_text,
+                        reply_to_message_id=ticket["staff_message_id"],
+                    )
+                except Exception:
+                    logger.exception(
+                        "Reply notification failed for ticket #%s; retrying as a new staff message",
+                        ticket_id,
+                    )
+                    await message.bot.send_message(target_chat_id, notification_text)
+            else:
+                await message.bot.send_message(target_chat_id, notification_text)
             delivered = True
         except Exception:
             logger.exception("Could not notify staff about user message for ticket #%s", ticket_id)
+    else:
+        logger.error(
+            "Could not notify staff about user message for ticket #%s: staff channel is not configured",
+            ticket_id,
+        )
 
     await state.clear()
     await message.answer(
