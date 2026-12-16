@@ -1,13 +1,19 @@
 import html
 
 from aiogram import Router, F
-from aiogram.filters import CommandStart
-from aiogram.types import Message, CallbackQuery
+from aiogram.filters import Command, CommandStart, StateFilter
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 
 from database.connection import get_pool
 from keyboards.main import main_menu
 
 router = Router()
+
+
+class ProfileEdit(StatesGroup):
+    waiting_for_game_nick = State()
 
 
 @router.message(CommandStart())
@@ -90,3 +96,42 @@ async def main_menu_handler(callback: CallbackQuery) -> None:
             "🚀 <b>KENT MOBILE</b>\n\nЦентр технической поддержки.\nВыберите нужный раздел:",
             reply_markup=main_menu(),
         )
+
+
+@router.callback_query(F.data == "profile:edit_nick")
+async def profile_edit_nick(callback: CallbackQuery, state: FSMContext) -> None:
+    await callback.answer()
+    await state.set_state(ProfileEdit.waiting_for_game_nick)
+    if callback.message:
+        await callback.message.answer(
+            "✏️ Отправьте новый игровой ник (от 2 до 40 символов).\\n"
+            "Для отмены отправьте /cancel."
+        )
+
+
+@router.message(ProfileEdit.waiting_for_game_nick, Command("cancel"))
+async def profile_cancel_edit(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await message.answer("Изменение игрового ника отменено.")
+
+
+@router.message(ProfileEdit.waiting_for_game_nick)
+async def profile_save_nick(message: Message, state: FSMContext) -> None:
+    nick = (message.text or "").strip()
+    if not 2 <= len(nick) <= 40:
+        await message.answer("Ник должен содержать от 2 до 40 символов. Попробуйте ещё раз.")
+        return
+    if any(ord(ch) < 32 for ch in nick):
+        await message.answer("В нике есть недопустимые символы. Попробуйте ещё раз.")
+        return
+
+    pool = get_pool()
+    await pool.execute(
+        "UPDATE users SET game_nick = $1, updated_at = NOW() WHERE telegram_id = $2",
+        nick, message.from_user.id,
+    )
+    await state.clear()
+    await message.answer(
+        f"✅ Игровой ник обновлён: <b>{html.escape(nick)}</b>\\n"
+        "Новый ник будет автоматически подставляться в следующие обращения."
+    )
