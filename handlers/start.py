@@ -1,7 +1,7 @@
 import html
 
 from aiogram import Router, F
-from aiogram.filters import Command, CommandStart, StateFilter
+from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
@@ -53,20 +53,34 @@ async def profile_handler(callback: CallbackQuery) -> None:
                GROUP BY u.telegram_id""",
             user.id,
         )
+
+    if callback.message is None:
+        return
     if row is None:
-        if callback.message:
         await callback.message.answer(
-            "👤 <b>Ваш профиль</b>\\n\\n"
-            f"Telegram ID: <code>{row['telegram_id']}</code>\\n"
-            f"Имя: {html.escape(row['first_name'])}\\nИмя пользователя: {html.escape(username)}\\n"
-            f"Игровой ник: {html.escape(game_nick)}\\nДата регистрации: {created}\\n\\n"
-            f"Всего обращений: {row['total_tickets']}\\n"
-            f"Решённых обращений: {row['completed_tickets']}",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="✏️ Изменить игровой ник", callback_data="profile:edit_nick")],
-                [InlineKeyboardButton(text="⬅️ Главное меню", callback_data="main_menu")],
-            ]),
+            "Профиль не найден. Нажмите /start, чтобы зарегистрироваться.",
+            reply_markup=main_menu(),
         )
+        return
+
+    username = f"@{row['username']}" if row["username"] else "Не указан"
+    game_nick = row["game_nick"] or "Не указан"
+    created = row["created_at"].strftime("%d.%m.%Y") if row["created_at"] else "—"
+
+    await callback.message.answer(
+        "👤 <b>Ваш профиль</b>\n\n"
+        f"Telegram ID: <code>{row['telegram_id']}</code>\n"
+        f"Имя: {html.escape(row['first_name'] or '')}\n"
+        f"Имя пользователя: {html.escape(username)}\n"
+        f"Игровой ник: {html.escape(game_nick)}\n"
+        f"Дата регистрации: {created}\n\n"
+        f"Всего обращений: {row['total_tickets']}\n"
+        f"Решённых обращений: {row['completed_tickets']}",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="✏️ Изменить игровой ник", callback_data="profile:edit_nick")],
+            [InlineKeyboardButton(text="⬅️ Главное меню", callback_data="main_menu")],
+        ]),
+    )
 
 
 @router.callback_query(F.data == "information")
@@ -78,11 +92,8 @@ async def information_handler(callback: CallbackQuery) -> None:
             "<b>О проекте</b>\nАвтоматизированная система поддержки KENT MOBILE.\n\n"
             "<b>Правила обращений</b>\nУкажите игровой ник, тему и подробное описание. "
             "Перед отправкой проверьте данные. Не отправляйте пароли и коды подтверждения.\n\n"
-            "<b>FAQ</b>\nСтатус и ответы по обращению будут доступны в разделе «Мои обращения» "
-            "после подключения полного функционала."
+            "<b>FAQ</b>\nСтатус и ответы по обращению будут доступны в разделе «Мои обращения»."
         )
-
-
 
 
 @router.callback_query(F.data == "main_menu")
@@ -101,7 +112,7 @@ async def profile_edit_nick(callback: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(ProfileEdit.waiting_for_game_nick)
     if callback.message:
         await callback.message.answer(
-            "✏️ Отправьте новый игровой ник (от 2 до 40 символов).\\n"
+            "✏️ Отправьте новый игровой ник (от 2 до 40 символов).\n"
             "Для отмены отправьте /cancel."
         )
 
@@ -129,6 +140,6 @@ async def profile_save_nick(message: Message, state: FSMContext) -> None:
     )
     await state.clear()
     await message.answer(
-        f"✅ Игровой ник обновлён: <b>{html.escape(nick)}</b>\\n"
+        f"✅ Игровой ник обновлён: <b>{html.escape(nick)}</b>\n"
         "Новый ник будет автоматически подставляться в следующие обращения."
     )
