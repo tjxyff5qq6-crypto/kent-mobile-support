@@ -292,3 +292,213 @@ async def cancel_ticket(callback: CallbackQuery, state: FSMContext) -> None:
 async def cancel_ticket_command(message: Message, state: FSMContext) -> None:
     await state.clear()
     await message.answer("Черновик обращения отменён.")
+
+
+class TicketReply(StatesGroup):
+    waiting_for_text = State()
+
+
+USER_STATUS_LABELS = {
+    "new": "Новая",
+    "in_progress": "На рассмотрении",
+    "waiting": "Ожидает вашего ответа",
+    "resolved": "Решена",
+    "rejected": "Отклонена",
+    "closed": "Закрыта",
+}
+
+
+def _my_ticket_keyboard(ticket_id: int, status: str) -> InlineKeyboardMarkup:
+    rows = []
+    if status in OPEN_STATUSES:
+        rows.append([InlineKeyboardButton(
+            text="✉️ Написать сообщение",
+            callback_data=f"myticket:reply:{ticket_id}",
+        )])
+    rows.append([InlineKeyboardButton(text="⬅️ К списку обращений", callback_data="my_tickets")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@router.callback_query(F.data == "my_tickets")
+async def my_tickets_handler(callback: CallbackQuery) -> None:
+    await callback.answer()
+    pool = get_pool()
+    rows = await pool.fetch(
+        """SELECT id, category, subject, status, created_at, updated_at
+           FROM tickets WHERE user_id = $1
+           ORDER BY created_at DESC LIMIT 20""",
+        callback.from_user.id,
+    )
+    if not callback.message:
+        return
+    if not rows:
+        await callback.message.answer(
+            "📂 <b>Мои обращения</b>\n\nУ вас пока нет обращений.",
+        )
+        return
+
+    buttons = []
+    for row in rows:
+        status = USER_STATUS_LABELS.get(row["status"], row["status"])
+        subject = row["subject"]
+        if len(subject) > 32:
+            subject = subject[:29] + "..."
+        buttons.append([InlineKeyboardButton(
+            text=f"#{row['id']} · {status} · {subject}",
+            callback_data=f"myticket:view:{row['id']}",
+        )])
+    buttons.append([InlineKeyboardButton(text="⬅️ Главное меню", callback_data="main_menu")])
+    await callback.message.answer(
+        f"📂 <b>Мои обращения</b>\n\nВсего: {len(rows)}"
+        + ("\nПоказаны последние 20 обращений." if len(rows) == 20 else "")
+        + "\n\nВыберите обращение, чтобы посмотреть переписку и статус:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+    )
+
+
+@router.callback_query(F.data.startswith("myticket:view:"))
+async def my_ticket_view(callback: CallbackQuery) -> None:
+    await callback.answer()
+    try:
+        ticket_id = int((callback.data or "").split(":")[2])
+    except (ValueError, IndexError):
+        if callback.message:
+            await callback.message.answer("Некорректный номер обращения.")
+        return
+
+    pool = get_pool()
+    ticket = await pool.fetchrow(
+        """SELECT id, category, subject, description, status, created_at, updated_at
+           FROM tickets WHERE id = $1 AND user_id = $2""",
+        ticket_id, callback.from_user.id,
+    )
+    if ticket is None:
+        if callback.message:
+            await callback.message.answer("Обращение не найдено.")
+        return
+
+    messages = await pool.fetch(
+        """SELECT sender_role, body, created_at
+           FROM ticket_messages WHERE ticket_id = $1
+           ORDER BY created_at DESC LIMIT 15""",
+        ticket_id,
+    )
+    messages = list(reversed(messages))
+    status = USER_STATUS_LABELS.get(ticket["status"], ticket["status"])
+    text = (
+        f"📨 <b>Обращение #{ticket['id']}</b>\n\n"
+        f"Категория: <b>{html.escape(ticket['category'])}</b>\n"
+        f"Тема: <b>{html.escape(ticket['subject'])}</b>\n"
+        f"Статус: <b>{html.escape(status)}</b>\n"
+        f"Создано: {ticket['created_at'].strftime('%d.%m.%Y %H:%M')}\n\n"
+        "<b>Переписка:</b>\n"
+    )
+    if messages:
+        for item in messages:
+            role = "Вы" if item["sender_role"] == "user" else "Поддержка KENT MOBILE"
+            body = html.escape(item["body"] or "[вложение]")
+            stamp = item["created_at"].strftime("%d.%m %H:%M")
+            text += f"\n<b>{role}</b> · {stamp}\n{body}\n"
+    else:
+        text += "\nСообщений пока нет."
+    if len(messages) == 15:
+        text += "\n\nПоказаны последние 15 сообщений."
+    if callback.message:
+        await callback.message.answer(
+            text,
+            reply_markup=_my_ticket_keyboard(ticket_id, ticket["status"]),
+        )
+
+
+@router.callback_query(F.data.startswith("myticket:reply:"))
+async def my_ticket_begin_reply(callback: CallbackQuery, state: FSMContext) -> None:
+    await callback.answer()
+    try:
+        ticket_id = int((callback.data or "").split(":")[2])
+    except (ValueError, IndexError):
+        return
+    pool = get_pool()
+    ticket = await pool.fetchrow(
+        "SELECT status FROM tickets WHERE id = $1 AND user_id = $2",
+        ticket_id, callback.from_user.id,
+    )
+    if ticket is None:
+        if callback.message:
+            await callback.message.answer("Обращение не найдено.")
+        return
+    if ticket["status"] not in OPEN_STATUSES:
+        if callback.message:
+            await callback.message.answer("Это обращение уже закрыто. Отправка сообщений недоступна.")
+        return
+    await state.clear()
+    await state.update_data(reply_ticket_id=ticket_id)
+    await state.set_state(TicketReply.waiting_for_text)
+    if callback.message:
+        await callback.message.answer(
+            f"✉️ Напишите сообщение по обращению <b>#{ticket_id}</b> (до 4000 символов).\n"
+            "Не отправляйте пароли, коды подтверждения и другие секреты.\n"
+            "Для отмены отправьте /cancel."
+        )
+
+
+@router.message(TicketReply.waiting_for_text, Command("cancel"))
+async def cancel_ticket_reply(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await message.answer("Отправка сообщения отменена.")
+
+
+@router.message(TicketReply.waiting_for_text)
+async def save_ticket_reply(message: Message, state: FSMContext) -> None:
+    body = (message.text or "").strip()
+    if not body or len(body) > 4000:
+        await message.answer("Сообщение должно содержать от 1 до 4000 символов. Попробуйте ещё раз.")
+        return
+    data = await state.get_data()
+    ticket_id = data.get("reply_ticket_id")
+    if not ticket_id:
+        await state.clear()
+        await message.answer("Не удалось определить обращение. Откройте его заново.")
+        return
+
+    pool = get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            ticket = await conn.fetchrow(
+                """SELECT status, staff_chat_id, staff_message_id
+                   FROM tickets WHERE id = $1 AND user_id = $2 FOR UPDATE""",
+                ticket_id, message.from_user.id,
+            )
+            if ticket is None or ticket["status"] not in OPEN_STATUSES:
+                await state.clear()
+                await message.answer("Обращение закрыто или не найдено. Сообщение не отправлено.")
+                return
+            await conn.execute(
+                """INSERT INTO ticket_messages (ticket_id, sender_id, sender_role, body)
+                   VALUES ($1, $2, 'user', $3)""",
+                ticket_id, message.from_user.id, body,
+            )
+            await conn.execute(
+                "UPDATE tickets SET updated_at = NOW() WHERE id = $1",
+                ticket_id,
+            )
+
+    delivered = False
+    if ticket["staff_chat_id"]:
+        try:
+            await message.bot.send_message(
+                ticket["staff_chat_id"],
+                f"💬 <b>Новое сообщение по обращению #{ticket_id}</b>\n"
+                f"Пользователь: <code>{message.from_user.id}</code>\n\n"
+                f"{html.escape(body)}",
+                reply_to_message_id=ticket["staff_message_id"],
+            )
+            delivered = True
+        except Exception:
+            logger.exception("Could not notify staff about user message for ticket #%s", ticket_id)
+
+    await state.clear()
+    await message.answer(
+        f"✅ Сообщение сохранено в истории обращения #{ticket_id}."
+        + (" Сотрудники уведомлены." if delivered else
+           "\n⚠️ Сообщение сохранено, но уведомление сотрудникам не доставлено.")
+    )
