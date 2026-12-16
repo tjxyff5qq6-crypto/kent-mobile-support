@@ -138,7 +138,7 @@ async def staff_ticket_action(callback: CallbackQuery, state: FSMContext) -> Non
                     )
                     await conn.execute(
                         """INSERT INTO audit_logs (actor_id, action, ticket_id, details)
-                           VALUES ($1, 'ticket_taken', $2, jsonb_build_object('assigned_to', $1::text))""",
+                           VALUES ($1, 'ticket_taken', $2, jsonb_build_object('assigned_to', $1::bigint))""",
                         callback.from_user.id, ticket_id,
                     )
         if not row:
