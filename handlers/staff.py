@@ -245,7 +245,7 @@ async def staff_ticket_action(callback: CallbackQuery, state: FSMContext) -> Non
                 await conn.execute(
                     """INSERT INTO audit_logs (actor_id, action, ticket_id, details)
                        VALUES ($1, 'ticket_status_changed', $2,
-                               jsonb_build_object('old_status', $3, 'new_status', $4))""",
+                               jsonb_build_object('old_status', $3::text, 'new_status', $4::text))""",
                     callback.from_user.id, ticket_id, old_status, new_status,
                 )
         await _refresh_card(callback.bot, ticket_id)
