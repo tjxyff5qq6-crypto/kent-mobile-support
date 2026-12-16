@@ -34,6 +34,7 @@ async def start_handler(message: Message) -> None:
 
 @router.callback_query(F.data == "profile")
 async def profile_handler(callback: CallbackQuery) -> None:
+    await callback.answer()
     user = callback.from_user
     pool = get_pool()
     async with pool.acquire() as conn:
@@ -47,12 +48,12 @@ async def profile_handler(callback: CallbackQuery) -> None:
             user.id,
         )
     if row is None:
-        await callback.answer("Сначала отправьте /start", show_alert=True)
+        if callback.message:
+            await callback.message.answer("Сначала отправьте /start")
         return
     username = f"@{row['username']}" if row["username"] else "не указан"
     game_nick = row["game_nick"] or "не указан"
     created = row["created_at"].strftime("%d.%m.%Y")
-    await callback.answer()
     if callback.message:
         await callback.message.answer(
             "👤 <b>Ваш профиль</b>\n\n"
