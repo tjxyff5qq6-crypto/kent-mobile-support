@@ -217,7 +217,7 @@ async def staff_ticket_action(callback: CallbackQuery, state: FSMContext) -> Non
         async with pool.acquire() as conn:
             async with conn.transaction():
                 current = await conn.fetchrow(
-                    "SELECT status, assigned_to FROM tickets WHERE id = $1 FOR UPDATE",
+                    "SELECT status, assigned_to, user_id FROM tickets WHERE id = $1 FOR UPDATE",
                     ticket_id,
                 )
                 if current is None:
@@ -249,7 +249,7 @@ async def staff_ticket_action(callback: CallbackQuery, state: FSMContext) -> Non
                     callback.from_user.id, ticket_id, old_status, new_status,
                 )
         await _refresh_card(callback.bot, ticket_id)
-        ticket_user_id = await pool.fetchval("SELECT user_id FROM tickets WHERE id = $1", ticket_id)
+        ticket_user_id = current["user_id"]
 
         # If the staff member is also the ticket author, avoid sending two
         # status messages to the same Telegram chat.
