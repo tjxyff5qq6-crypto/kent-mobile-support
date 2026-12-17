@@ -225,7 +225,7 @@ async def _blacklist_view():
         if row["username"]:
             name += f" (@{row['username']})"
         lines.append(
-            f"ID: <code>{row['user_id']}</code> · {html.escape(name)}\\n"
+            f"ID: <code>{row['user_id']}</code> · {html.escape(name)}\n"
             f"Причина: {html.escape(row['reason'] or 'не указана')}"
         )
         buttons.append([InlineKeyboardButton(
@@ -235,7 +235,7 @@ async def _blacklist_view():
     if not rows:
         lines.append("Список пуст.")
     buttons.append([InlineKeyboardButton(text="⬅️ Панель владельца", callback_data="owner:panel")])
-    return "\\n\\n".join(lines), InlineKeyboardMarkup(inline_keyboard=buttons)
+    return "\n\n".join(lines), InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
 @router.callback_query(F.data == "owner:blacklist")
@@ -324,7 +324,6 @@ async def owner_unblock_callback(callback: CallbackQuery) -> None:
     try:
         user_id = int((callback.data or "").rsplit(":", 1)[1])
     except ValueError:
-        await callback.answer("Некорректный ID пользователя.", show_alert=True)
         return
     pool = get_pool()
     changed = await pool.fetchval(
@@ -342,9 +341,9 @@ async def owner_unblock_callback(callback: CallbackQuery) -> None:
         )
     text, keyboard = await _blacklist_view()
     if changed is None:
-        text = "ℹ️ Пользователь уже разблокирован или не найден.\\n\\n" + text
+        text = "ℹ️ Пользователь уже разблокирован или не найден.\n\n" + text
     else:
-        text = f"✅ Пользователь <code>{user_id}</code> разблокирован.\\n\\n" + text
+        text = f"✅ Пользователь <code>{user_id}</code> разблокирован.\n\n" + text
     await _edit_callback_message(callback, text, reply_markup=keyboard)
 
 
