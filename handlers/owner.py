@@ -548,17 +548,42 @@ async def owner_staff_list(callback: CallbackQuery) -> None:
            LEFT JOIN users u ON u.telegram_id = s.telegram_id
            ORDER BY s.role, s.telegram_id"""
     )
+    owner_ids = sorted(load_settings().owner_ids)
+    owner_rows = await pool.fetch(
+        """SELECT telegram_id, first_name, username
+           FROM users
+           WHERE telegram_id = ANY($1::bigint[])""",
+        owner_ids,
+    ) if owner_ids else []
+    owner_info = {row["telegram_id"]: row for row in owner_rows}
+
     lines = ["👥 <b>Сотрудники KENT MOBILE</b>", ""]
-    for row in rows:
-        name = row["first_name"] or "Без имени"
-        if row["username"]:
-            name += f" (@{row['username']})"
-        lines.append(
-            f"• <b>{html.escape(name)}</b> — {html.escape(_role_label(row['role']))}\n"
-            f"ID: <code>{row['telegram_id']}</code>"
-        )
-    if not rows:
-        lines.append("В таблице пока нет сотрудников. Владельцы из OWNER_IDS имеют доступ автоматически.")
+    if owner_ids:
+        lines.append("👑 <b>Владельцы</b>")
+        for owner_id in owner_ids:
+            owner = owner_info.get(owner_id)
+            name = (owner["first_name"] if owner else None) or "Владелец"
+            username = owner["username"] if owner else None
+            if username:
+                name += f" (@{username})"
+            lines.append(
+                f"• <b>{html.escape(name)}</b> — Владелец\n"
+                f"ID: <code>{owner_id}</code>"
+            )
+
+    staff_rows = [row for row in rows if row["telegram_id"] not in owner_ids]
+    if staff_rows:
+        lines.extend(["", "🧩 <b>Сотрудники</b>"])
+        for row in staff_rows:
+            name = row["first_name"] or "Без имени"
+            if row["username"]:
+                name += f" (@{row['username']})"
+            lines.append(
+                f"• <b>{html.escape(name)}</b> — {html.escape(_role_label(row['role']))}\n"
+                f"ID: <code>{row['telegram_id']}</code>"
+            )
+    if not owner_ids and not staff_rows:
+        lines.append("Пока нет сотрудников и владельцев.")
     lines.append(
         "\nДобавить: <code>/staff_add ID specialist</code> или <code>/staff_add ID admin</code>\n"
         "Удалить: <code>/staff_remove ID</code>\n\n"
