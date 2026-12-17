@@ -2,6 +2,7 @@ import asyncio
 import html
 import json
 import time
+from collections import deque
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
@@ -19,6 +20,27 @@ from handlers.staff import _refresh_card, notify_ticket_assignment
 
 router = Router()
 _PROCESS_STARTED_AT = time.monotonic()
+_UPDATE_METRICS = deque()
+
+
+def record_update(duration_ms: float, failed: bool = False) -> None:
+    now = time.monotonic()
+    _UPDATE_METRICS.append((now, duration_ms, failed))
+    cutoff = now - 3600
+    while _UPDATE_METRICS and _UPDATE_METRICS[0][0] < cutoff:
+        _UPDATE_METRICS.popleft()
+
+
+def _update_metrics_snapshot() -> dict:
+    now = time.monotonic()
+    recent = [item for item in _UPDATE_METRICS if item[0] >= now - 300]
+    hour = [item for item in _UPDATE_METRICS if item[0] >= now - 3600]
+    return {
+        "updates_5m": len(recent), "updates_60m": len(hour),
+        "errors_5m": sum(1 for item in recent if item[2]),
+        "errors_60m": sum(1 for item in hour if item[2]),
+        "avg_ms": sum(item[1] for item in recent) / len(recent) if recent else None,
+    }
 
 async def _edit_callback_message(callback: CallbackQuery, *args, **kwargs) -> None:
     if not callback.message:
@@ -234,6 +256,20 @@ async def _technical_health_text(bot) -> str:
     uptime = (f"{days} дн. " if days else "") + f"{hours:02}:{minutes:02}:{seconds:02}"
     lines.extend(["", f"⏱ Время работы процесса: <b>{uptime}</b>"])
 
+
+    metrics = _update_metrics_snapshot()
+    avg_processing = f"{metrics['avg_ms']:.0f} мс" if metrics["avg_ms"] is not None else "нет данных"
+    lines.extend([
+        "",
+        "⚡ <b>Активность и скорость обработки</b>",
+        f"📨 Обновлений: <b>{metrics['updates_5m']}</b> за 5 мин. · <b>{metrics['updates_60m']}</b> за час",
+        f"⏱ Среднее время обработки: <b>{avg_processing}</b>",
+        f"⚠️ Ошибки обработки: <b>{metrics['errors_5m']}</b> за 5 мин. · <b>{metrics['errors_60m']}</b> за час",
+    ])
+    if metrics["errors_5m"]:
+        warnings.append("За последние 5 минут были ошибки обработки обновлений.")
+    if metrics["avg_ms"] is not None and metrics["avg_ms"] >= 2000:
+        warnings.append("Среднее время обработки обновлений превышает 2 секунды.")
 
     lines.extend(["", "🗄 <b>База данных PostgreSQL</b>"])
     try:

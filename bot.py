@@ -14,7 +14,7 @@ from database.connection import connect, close
 from handlers.start import router as start_router
 from handlers.tickets import router as tickets_router
 from handlers.staff import router as staff_router
-from handlers.owner import router as owner_router
+from handlers.owner import router as owner_router, record_update
 
 
 async def main() -> None:
@@ -56,6 +56,8 @@ async def main() -> None:
         try:
             data = await request.json()
             update = Update.model_validate(data, context={"bot": bot})
+            started_at = asyncio.get_running_loop().time()
+            failed = False
             try:
                 await dp.feed_update(bot, update)
             except TelegramBadRequest as exc:
@@ -69,7 +71,14 @@ async def main() -> None:
                         exc,
                     )
                     return web.Response(text="OK")
+                failed = True
                 raise
+            except Exception:
+                failed = True
+                raise
+            finally:
+                duration_ms = (asyncio.get_running_loop().time() - started_at) * 1000
+                record_update(duration_ms, failed)
         except (ValueError, TypeError):
             logging.exception("Invalid Telegram update")
             raise web.HTTPBadRequest(text="Invalid update")
