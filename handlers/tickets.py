@@ -340,6 +340,10 @@ class TicketReply(StatesGroup):
     waiting_for_text = State()
 
 
+class TicketRatingComment(StatesGroup):
+    waiting_for_comment = State()
+
+
 def _message_attachment(message: Message):
     if message.photo:
         return message.photo[-1].file_id, "photo"
@@ -592,7 +596,7 @@ async def save_ticket_reply(message: Message, state: FSMContext) -> None:
     )
 
 @router.callback_query(F.data.startswith("ticket:rate:"))
-async def rate_ticket(callback: CallbackQuery) -> None:
+async def rate_ticket(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
     parts = (callback.data or "").split(":")
     try:
@@ -642,9 +646,68 @@ async def rate_ticket(callback: CallbackQuery) -> None:
     if callback.message:
         if inserted:
             stars = "⭐" * rating
+            await state.clear()
+            await state.update_data(rating_ticket_id=ticket_id)
+            await state.set_state(TicketRatingComment.waiting_for_comment)
             await callback.message.answer(
-                f"Спасибо! Ваша оценка обращения #{ticket_id}: {stars} ({rating}/5)."
+                f"Спасибо! Ваша оценка обращения #{ticket_id}: {stars} ({rating}/5).\\n"
+                "Если хотите, оставьте короткий комментарий (до 500 символов).",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="Пропустить", callback_data="ticket:rate_skip")]
+                ]),
             )
         else:
             await callback.message.answer("Вы уже оценили это обращение. Спасибо!")
+
+
+@router.callback_query(F.data == "ticket:rate_skip")
+async def skip_rating_comment(callback: CallbackQuery, state: FSMContext) -> None:
+    await callback.answer()
+    data = await state.get_data()
+    if not data.get("rating_ticket_id"):
+        return
+    await state.clear()
+    if callback.message:
+        await callback.message.answer("Спасибо за оценку! Ваш отзыв сохранён.")
+
+
+@router.message(TicketRatingComment.waiting_for_comment, Command("cancel"))
+async def cancel_rating_comment(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await message.answer("Комментарий пропущен. Спасибо за оценку!")
+
+
+@router.message(TicketRatingComment.waiting_for_comment)
+async def save_rating_comment(message: Message, state: FSMContext) -> None:
+    comment = (message.text or "").strip()
+    if not 3 <= len(comment) <= 500:
+        await message.answer("Комментарий должен содержать от 3 до 500 символов. Или нажмите «Пропустить».")
+        return
+    data = await state.get_data()
+    ticket_id = data.get("rating_ticket_id")
+    if not ticket_id:
+        await state.clear()
+        await message.answer("Не удалось определить обращение. Спасибо за оценку!")
+        return
+    pool = get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            updated = await conn.fetchval(
+                """UPDATE ticket_ratings SET comment = $1
+                   WHERE ticket_id = $2 AND user_id = $3
+                   RETURNING ticket_id""",
+                comment, ticket_id, message.from_user.id,
+            )
+            if updated:
+                await conn.execute(
+                    """INSERT INTO audit_logs (actor_id, action, ticket_id, details)
+                       VALUES ($1, 'ticket_rating_comment_added', $2,
+                               jsonb_build_object('length', $3::integer))""",
+                    message.from_user.id, ticket_id, len(comment),
+                )
+    await state.clear()
+    await message.answer(
+        "✅ Спасибо! Ваш комментарий сохранён."
+        if updated else "Оценка уже недоступна. Спасибо за отзыв!"
+    )
 
