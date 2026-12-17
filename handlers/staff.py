@@ -204,7 +204,7 @@ async def staff_ticket_action(callback: CallbackQuery, state: FSMContext) -> Non
         try:
             await callback.bot.send_message(
                 callback.from_user.id,
-                f"✉️ Отправьте ответ по обращению <b>#{ticket_id}</b>.\\n"
+                f"✉️ Отправьте ответ по обращению <b>#{ticket_id}</b>.\n"
                 "Можно отправить текст, фото или документ (до 10 МБ). "
                 "Ответ будет отправлен от имени KENT MOBILE. Для отмены — /cancel.",
             )
