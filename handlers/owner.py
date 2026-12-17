@@ -542,9 +542,9 @@ async def owner_feedback(callback: CallbackQuery) -> None:
             author += f" (@{row['username']})"
         comment = html.escape(row["comment"] or "Комментарий не оставлен")
         lines.append(
-            f"Обращение <b>#{row['ticket_id']}</b> · {'⭐' * row['rating']}\\n"
+            f"Обращение <b>#{row['ticket_id']}</b> · {'⭐' * row['rating']}\n"
             f"Пользователь: {html.escape(author)}\\n"
-            f"Сотрудник: <code>{row['staff_id'] or 'не назначен'}</code>\\n"
+            f"Сотрудник: <code>{row['staff_id'] or 'не назначен'}</code>\n"
             f"{comment}"
         )
     if not rows:
