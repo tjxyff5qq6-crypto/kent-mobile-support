@@ -533,17 +533,30 @@ async def owner_reassign_ticket(message: Message) -> None:
                 await message.answer("Переназначать можно только активные обращения.")
                 return
             old_assignee = ticket["assigned_to"]
+            old_status = ticket["status"]
             await conn.execute(
                 """UPDATE tickets
                    SET assigned_to = $1, status = 'in_progress', updated_at = NOW()
                    WHERE id = $2""",
                 staff_id, ticket_id,
             )
+            if old_status != "in_progress":
+                await conn.execute(
+                    """INSERT INTO ticket_status_history
+                       (ticket_id, old_status, new_status, changed_by)
+                       VALUES ($1, $2, 'in_progress', $3)""",
+                    ticket_id, old_status, message.from_user.id,
+                )
             await conn.execute(
                 """INSERT INTO audit_logs (actor_id, action, ticket_id, details)
                    VALUES ($1, 'ticket_reassigned', $2,
-                           jsonb_build_object('old_assignee', $3::bigint, 'new_assignee', $4::bigint))""",
-                message.from_user.id, ticket_id, old_assignee, staff_id,
+                           jsonb_build_object(
+                               'old_assignee', $3::bigint,
+                               'new_assignee', $4::bigint,
+                               'old_status', $5::text,
+                               'new_status', 'in_progress'
+                           ))""",
+                message.from_user.id, ticket_id, old_assignee, staff_id, old_status,
             )
 
     try:
