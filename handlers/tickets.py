@@ -1,3 +1,4 @@
+import asyncio
 import html
 import logging
 
@@ -5,7 +6,10 @@ from aiogram import F, Router
 from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaDocument,
+    InputMediaPhoto, Message,
+)
 
 from config import load_settings
 from database.connection import get_pool
@@ -14,6 +18,7 @@ from handlers.staff import _ticket_keyboard
 
 router = Router()
 logger = logging.getLogger(__name__)
+_attachment_locks: dict[int, asyncio.Lock] = {}
 
 OPEN_STATUSES = ("new", "in_progress", "waiting")
 
@@ -195,20 +200,42 @@ async def receive_ticket_attachment(message: Message, state: FSMContext) -> None
     if message.document and message.document.file_size and message.document.file_size > 10 * 1024 * 1024:
         await message.answer("Документ больше 10 МБ. Отправьте файл меньшего размера.")
         return
-    data = await state.get_data()
-    attachments = list(data.get("attachments", []))
-    if len(attachments) >= 3:
-        await message.answer("Можно прикрепить не более 3 файлов. Нажмите «Готово», чтобы продолжить.")
-        return
-    attachments.append({"file_id": file_id, "file_type": file_type})
-    await state.update_data(attachments=attachments)
-    await message.answer(
-        f"✅ Вложение добавлено ({len(attachments)}/3). Отправьте ещё файл или нажмите «Готово».",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+
+    # Telegram may deliver several photos almost simultaneously; serialize updates per user.
+    lock = _attachment_locks.setdefault(message.from_user.id, asyncio.Lock())
+    async with lock:
+        data = await state.get_data()
+        attachments = list(data.get("attachments", []))
+        if len(attachments) >= 3:
+            await message.answer("Можно прикрепить не более 3 файлов. Нажмите «Готово», чтобы продолжить.")
+            return
+
+        attachments.append({"file_id": file_id, "file_type": file_type})
+        await state.update_data(attachments=attachments)
+        confirmation_text = (
+            f"✅ Вложение добавлено ({len(attachments)}/3). "
+            "Отправьте ещё файл или нажмите «Готово»."
+        )
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="Готово", callback_data="ticket:attachments_done")],
             [InlineKeyboardButton(text="✖️ Отменить", callback_data="ticket:cancel")],
-        ]),
-    )
+        ])
+
+        confirmation_id = data.get("attachments_confirmation_message_id")
+        if confirmation_id:
+            try:
+                await message.bot.edit_message_text(
+                    chat_id=message.chat.id,
+                    message_id=confirmation_id,
+                    text=confirmation_text,
+                    reply_markup=keyboard,
+                )
+            except Exception:
+                sent = await message.answer(confirmation_text, reply_markup=keyboard)
+                await state.update_data(attachments_confirmation_message_id=sent.message_id)
+        else:
+            sent = await message.answer(confirmation_text, reply_markup=keyboard)
+            await state.update_data(attachments_confirmation_message_id=sent.message_id)
 
 
 @router.callback_query(F.data == "ticket:attachments_done")
@@ -324,54 +351,52 @@ async def submit_ticket(callback: CallbackQuery, state: FSMContext) -> None:
                        VALUES ($1, $2, 'user', $3)""",
                     ticket_id, user_id, data["description"],
                 )
-                for attachment in data.get("attachments", []):
-                    await conn.execute(
-                        """INSERT INTO ticket_messages
-                           (ticket_id, sender_id, sender_role, telegram_file_id, file_type)
-                           VALUES ($1, $2, 'user', $3, $4)""",
-                        ticket_id, user_id, attachment["file_id"], attachment["file_type"],
-                    )
-
-        staff_notified = False
-        attachments_forwarded = True
-        settings = load_settings()
-        if settings.staff_channel_id:
-            try:
-                staff_text = (
-                    f"🆕 <b>Новое обращение #{ticket_id}</b>\n\n"
-                    f"Категория: <b>{html.escape(data['category'])}</b>\n"
-                    f"Пользователь: <code>{user_id}</code>\n"
-                    f"Игровой ник: <b>{html.escape(data['game_nick'])}</b>\n"
-                    f"Тема: <b>{html.escape(data['subject'])}</b>\n\n"
-                    f"{html.escape(data['description'])}\n\n"
-                    "Статус: Новая"
-                )
-                sent = await callback.bot.send_message(
-                    settings.staff_channel_id,
-                    staff_text,
-                    reply_markup=_ticket_keyboard(ticket_id, "new", None),
-                )
-                await pool.execute(
-                    "UPDATE tickets SET staff_chat_id = $1, staff_message_id = $2 WHERE id = $3",
-                    sent.chat.id, sent.message_id, ticket_id,
-                )
-                for attachment in data.get("attachments", []):
+                attachments = data.get("attachments", [])
+                for file_type in ("photo", "document"):
+                    group = [item for item in attachments if item["file_type"] == file_type]
+                    if not group:
+                        continue
                     try:
-                        if attachment["file_type"] == "photo":
-                            await callback.bot.send_photo(
-                                settings.staff_channel_id, attachment["file_id"],
-                                caption=f"📎 Вложение к обращению #{ticket_id}",
-                                reply_to_message_id=sent.message_id,
+                        caption = f"📎 Вложения к обращению #{ticket_id}"
+                        if len(group) == 1:
+                            if file_type == "photo":
+                                await callback.bot.send_photo(
+                                    settings.staff_channel_id, group[0]["file_id"],
+                                    caption=caption,
+                                )
+                            else:
+                                await callback.bot.send_document(
+                                    settings.staff_channel_id, group[0]["file_id"],
+                                    caption=caption,
+                                )
+                        elif file_type == "photo":
+                            media = [
+                                InputMediaPhoto(
+                                    media=item["file_id"],
+                                    caption=caption if index == 0 else None,
+                                )
+                                for index, item in enumerate(group)
+                            ]
+                            await callback.bot.send_media_group(
+                                settings.staff_channel_id, media=media,
                             )
                         else:
-                            await callback.bot.send_document(
-                                settings.staff_channel_id, attachment["file_id"],
-                                caption=f"📎 Вложение к обращению #{ticket_id}",
-                                reply_to_message_id=sent.message_id,
+                            media = [
+                                InputMediaDocument(
+                                    media=item["file_id"],
+                                    caption=caption if index == 0 else None,
+                                )
+                                for index, item in enumerate(group)
+                            ]
+                            await callback.bot.send_media_group(
+                                settings.staff_channel_id, media=media,
                             )
                     except Exception:
                         attachments_forwarded = False
-                        logger.exception("Could not forward attachment for ticket #%s", ticket_id)
+                        logger.exception(
+                            "Could not forward %s attachments for ticket #%s",
+                            file_type, ticket_id,
+                        )
                 staff_notified = True
             except Exception:
                 logger.exception("Ticket #%s was saved but staff-channel notification failed", ticket_id)
