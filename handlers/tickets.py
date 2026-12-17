@@ -14,7 +14,7 @@ from aiogram.types import (
 
 from config import load_settings
 from database.connection import get_pool
-from keyboards.main import CATEGORIES
+from keyboards.main import CATEGORIES, main_menu
 from handlers.staff import _ticket_keyboard
 
 router = Router()
@@ -100,7 +100,7 @@ async def begin_ticket(callback: CallbackQuery, state: FSMContext) -> None:
     )
 
     if callback.message:
-        await callback.message.answer(
+        await _edit_user_callback_message(callback,
             f"📨 <b>Новое обращение: {html.escape(category)}</b>\n\n"
             "Перед началом: это автоматизированная система поддержки, а не живой сотрудник. "
             "Не отправляйте пароли, коды подтверждения и другие секреты.\n\n"
@@ -132,14 +132,14 @@ async def continue_ticket(callback: CallbackQuery, state: FSMContext) -> None:
         if nick:
             await state.update_data(game_nick=nick)
             await state.set_state(TicketForm.waiting_for_subject)
-            await callback.message.answer(
+            await _edit_user_callback_message(callback,
                 f"Игровой ник: <b>{html.escape(nick)}</b>\n\n"
                 "Введите тему обращения (от 5 до 100 символов).",
                 reply_markup=_cancel_keyboard(),
             )
         else:
             await state.set_state(TicketForm.waiting_for_nick)
-            await callback.message.answer(
+            await _edit_user_callback_message(callback,
                 "Введите свой игровой ник (от 2 до 40 символов).",
                 reply_markup=_cancel_keyboard(),
             )
@@ -455,7 +455,11 @@ async def cancel_ticket(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
     await callback.answer("Создание обращения отменено.")
     if callback.message:
-        await callback.message.answer("Создание обращения отменено. Вы можете начать заново из главного меню.")
+        await _edit_user_callback_message(
+            callback,
+            "Создание обращения отменено. Вы можете начать заново из главного меню.",
+            reply_markup=main_menu(),
+        )
 
 
 @router.message(
@@ -470,7 +474,10 @@ async def cancel_ticket(callback: CallbackQuery, state: FSMContext) -> None:
 )
 async def cancel_ticket_command(message: Message, state: FSMContext) -> None:
     await state.clear()
-    await message.answer("Черновик обращения отменён.")
+    await message.answer(
+        "Черновик обращения отменён. Вы можете начать заново из главного меню.",
+        reply_markup=main_menu(),
+    )
 
 
 class TicketReply(StatesGroup):
