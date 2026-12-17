@@ -2,7 +2,7 @@ import asyncio
 import logging
 from collections import OrderedDict
 
-from aiogram.types import InputMediaDocument, InputMediaPhoto, Message
+from aiogram.types import InputMediaDocument, InputMediaPhoto, InputMediaVideo, Message
 
 logger = logging.getLogger(__name__)
 
@@ -10,6 +10,8 @@ logger = logging.getLogger(__name__)
 def attachment(message: Message):
     if message.photo:
         return message.photo[-1].file_id, "photo"
+    if message.video:
+        return message.video.file_id, "video"
     if message.document:
         return message.document.file_id, "document"
     return None, None
@@ -79,7 +81,7 @@ async def send_attachments(
     groups = OrderedDict()
     for message in messages:
         file_id, file_type = attachment(message)
-        if file_id and file_type in ("photo", "document"):
+        if file_id and file_type in ("photo", "video", "document"):
             groups.setdefault(file_type, []).append(file_id)
 
     first_message_id = None
@@ -92,6 +94,11 @@ async def send_attachments(
                     chat_id, file_ids[0], caption=group_caption,
                     reply_to_message_id=reply_to_message_id,
                 )
+            elif file_type == "video":
+                sent = await bot.send_video(
+                    chat_id, file_ids[0], caption=group_caption,
+                    reply_to_message_id=reply_to_message_id,
+                )
             else:
                 sent = await bot.send_document(
                     chat_id, file_ids[0], caption=group_caption,
@@ -101,6 +108,14 @@ async def send_attachments(
         elif file_type == "photo":
             media = [
                 InputMediaPhoto(media=file_id, caption=group_caption if index == 0 else None)
+                for index, file_id in enumerate(file_ids)
+            ]
+            sent_messages = await bot.send_media_group(
+                chat_id, media=media, reply_to_message_id=reply_to_message_id,
+            )
+        elif file_type == "video":
+            media = [
+                InputMediaVideo(media=file_id, caption=group_caption if index == 0 else None)
                 for index, file_id in enumerate(file_ids)
             ]
             sent_messages = await bot.send_media_group(

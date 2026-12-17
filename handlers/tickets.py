@@ -9,7 +9,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaDocument,
-    InputMediaPhoto, Message,
+    InputMediaPhoto, InputMediaVideo, Message,
 )
 
 from config import load_settings
@@ -229,7 +229,7 @@ async def receive_description(message: Message, state: FSMContext) -> None:
     await state.update_data(description=description, attachments=[])
     await state.set_state(TicketForm.waiting_for_attachments)
     await message.answer(
-        "📎 Теперь можно прикрепить до 3 фотографий или документов (каждый документ до 10 МБ). "
+        "📎 Можно прикрепить до 3 фото, видео или документов (документы до 10 МБ, видео до 50 МБ). "
         "Отправляйте файлы по одному. Когда закончите, нажмите «Готово»."
         "\nЕсли вложения не нужны, тоже нажмите «Готово».",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
@@ -243,10 +243,13 @@ async def receive_description(message: Message, state: FSMContext) -> None:
 async def receive_ticket_attachment(message: Message, state: FSMContext) -> None:
     file_id, file_type = _message_attachment(message)
     if not file_id:
-        await message.answer("Отправьте фотографию или документ либо нажмите «Готово».")
+        await message.answer("Отправьте фото, видео или документ либо нажмите «Готово».")
         return
     if message.document and message.document.file_size and message.document.file_size > 10 * 1024 * 1024:
         await message.answer("Документ больше 10 МБ. Отправьте файл меньшего размера.")
+        return
+    if message.video and message.video.file_size and message.video.file_size > 50 * 1024 * 1024:
+        await message.answer("Видео больше 50 МБ. Отправьте файл меньшего размера.")
         return
 
     # Telegram may deliver several photos almost simultaneously; serialize updates per user.
@@ -442,7 +445,7 @@ async def submit_ticket(callback: CallbackQuery, state: FSMContext) -> None:
 
         attachments = data.get("attachments", [])
         if attachments:
-            for file_type in ("photo", "document"):
+            for file_type in ("photo", "video", "document"):
                 group = [item for item in attachments if item["file_type"] == file_type]
                 if not group:
                     continue
@@ -451,11 +454,19 @@ async def submit_ticket(callback: CallbackQuery, state: FSMContext) -> None:
                     if len(group) == 1:
                         if file_type == "photo":
                             await callback.bot.send_photo(settings.staff_channel_id, group[0]["file_id"], caption=caption)
+                        elif file_type == "video":
+                            await callback.bot.send_video(settings.staff_channel_id, group[0]["file_id"], caption=caption)
                         else:
                             await callback.bot.send_document(settings.staff_channel_id, group[0]["file_id"], caption=caption)
                     elif file_type == "photo":
                         media = [
                             InputMediaPhoto(media=item["file_id"], caption=caption if index == 0 else None)
+                            for index, item in enumerate(group)
+                        ]
+                        await callback.bot.send_media_group(settings.staff_channel_id, media=media)
+                    elif file_type == "video":
+                        media = [
+                            InputMediaVideo(media=item["file_id"], caption=caption if index == 0 else None)
                             for index, item in enumerate(group)
                         ]
                         await callback.bot.send_media_group(settings.staff_channel_id, media=media)
@@ -543,6 +554,8 @@ class TicketRatingComment(StatesGroup):
 def _message_attachment(message: Message):
     if message.photo:
         return message.photo[-1].file_id, "photo"
+    if message.video:
+        return message.video.file_id, "video"
     if message.document:
         return message.document.file_id, "document"
     return None, None
@@ -566,7 +579,7 @@ def _my_ticket_keyboard(
     rows = []
     if attachments:
         for message_id, file_type in attachments:
-            label = "📷 Открыть фото" if file_type == "photo" else "📎 Открыть документ"
+            label = {"photo": "📷 Открыть фото", "video": "🎬 Открыть видео", "document": "📎 Открыть документ"}.get(file_type, "📎 Открыть вложение")
             rows.append([InlineKeyboardButton(
                 text=label,
                 callback_data=f"myticket:file:{ticket_id}:{message_id}",
@@ -678,6 +691,8 @@ async def my_ticket_view(callback: CallbackQuery) -> None:
                 body += "…"
             if item["file_type"] == "photo":
                 body += "\n📷 Фото"
+            elif item["file_type"] == "video":
+                body += "\n🎬 Видео"
             elif item["file_type"] == "document":
                 body += "\n📎 Документ"
             stamp = item["created_at"].strftime("%d.%m %H:%M")
@@ -707,7 +722,7 @@ async def my_ticket_view(callback: CallbackQuery) -> None:
                 [
                     (item["id"], item["file_type"])
                     for item in messages
-                    if item["telegram_file_id"] and item["file_type"] in ("photo", "document")
+                    if item["telegram_file_id"] and item["file_type"] in ("photo", "video", "document")
                 ],
             ),
         )
@@ -737,7 +752,7 @@ async def my_ticket_open_attachment(callback: CallbackQuery) -> None:
         await callback.answer("Вложение не найдено.", show_alert=True)
         return
 
-    if row["file_type"] not in ("photo", "document"):
+    if row["file_type"] not in ("photo", "video", "document"):
         await callback.answer("Неподдерживаемый тип вложения.", show_alert=True)
         return
 
@@ -746,6 +761,8 @@ async def my_ticket_open_attachment(callback: CallbackQuery) -> None:
     try:
         if row["file_type"] == "photo":
             await callback.bot.send_photo(callback.from_user.id, row["telegram_file_id"], caption=caption)
+        elif row["file_type"] == "video":
+            await callback.bot.send_video(callback.from_user.id, row["telegram_file_id"], caption=caption)
         else:
             await callback.bot.send_document(callback.from_user.id, row["telegram_file_id"], caption=caption)
     except Exception:
@@ -823,11 +840,11 @@ async def _process_ticket_reply(messages: list[Message], state: FSMContext) -> N
         await message.answer("Текст сообщения не должен превышать 4000 символов.")
         return
     if any(
-        item.document and item.document.file_size
-        and item.document.file_size > 10 * 1024 * 1024
+        (item.document and item.document.file_size and item.document.file_size > 10 * 1024 * 1024)
+        or (item.video and item.video.file_size and item.video.file_size > 50 * 1024 * 1024)
         for item, _, _ in attachments
     ):
-        await message.answer("Документ больше 10 МБ. Отправьте файл меньшего размера.")
+        await message.answer("Документ больше 10 МБ или видео больше 50 МБ. Отправьте файл меньшего размера.")
         return
 
     data = await state.get_data()

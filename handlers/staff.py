@@ -37,6 +37,8 @@ class StaffReply(StatesGroup):
 def _message_attachment(message: Message):
     if message.photo:
         return message.photo[-1].file_id, "photo"
+    if message.video:
+        return message.video.file_id, "video"
     if message.document:
         return message.document.file_id, "document"
     return None, None
@@ -213,7 +215,7 @@ async def staff_ticket_action(callback: CallbackQuery, state: FSMContext) -> Non
             await callback.bot.send_message(
                 callback.from_user.id,
                 f"✉️ Отправьте ответ по обращению <b>#{ticket_id}</b>.\n"
-                "Можно отправить текст, фото или документ (до 10 МБ). "
+                "Можно отправить текст, фото, видео (до 50 МБ) или документ (до 10 МБ). "
                 "Ответ будет отправлен от имени KENT MOBILE. Для отмены — /cancel.",
             )
             # The private prompt itself confirms that reply mode is ready.
@@ -341,11 +343,11 @@ async def _process_staff_reply(messages: list[Message], state: FSMContext) -> No
         await message.answer("Текст ответа не должен превышать 4000 символов.")
         return
     if any(
-        item.document and item.document.file_size
-        and item.document.file_size > 10 * 1024 * 1024
+        (item.document and item.document.file_size and item.document.file_size > 10 * 1024 * 1024)
+        or (item.video and item.video.file_size and item.video.file_size > 50 * 1024 * 1024)
         for item, _, _ in attachments
     ):
-        await message.answer("Документ больше 10 МБ. Отправьте файл меньшего размера.")
+        await message.answer("Документ больше 10 МБ или видео больше 50 МБ. Отправьте файл меньшего размера.")
         return
 
     data = await state.get_data()
