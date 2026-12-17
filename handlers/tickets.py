@@ -325,6 +325,14 @@ class TicketReply(StatesGroup):
     waiting_for_text = State()
 
 
+def _message_attachment(message: Message):
+    if message.photo:
+        return message.photo[-1].file_id, "photo"
+    if message.document:
+        return message.document.file_id, "document"
+    return None, None
+
+
 USER_STATUS_LABELS = {
     "new": "Новая",
     "in_progress": "На рассмотрении",
@@ -405,7 +413,7 @@ async def my_ticket_view(callback: CallbackQuery) -> None:
         return
 
     messages = await pool.fetch(
-        """SELECT sender_role, body, created_at
+        """SELECT sender_role, body, telegram_file_id, file_type, created_at
            FROM ticket_messages WHERE ticket_id = $1
            ORDER BY created_at DESC LIMIT 15""",
         ticket_id,
@@ -423,9 +431,13 @@ async def my_ticket_view(callback: CallbackQuery) -> None:
     if messages:
         for item in messages:
             role = "Вы" if item["sender_role"] == "user" else "Поддержка KENT MOBILE"
-            body = html.escape(item["body"] or "[вложение]")
+            body = html.escape(item["body"] or "")
+            if item["file_type"] == "photo":
+                body += "\\n📷 Фото"
+            elif item["file_type"] == "document":
+                body += "\\n📎 Документ"
             stamp = item["created_at"].strftime("%d.%m %H:%M")
-            text += f"\n<b>{role}</b> · {stamp}\n{body}\n"
+            text += f"\\n<b>{role}</b> · {stamp}\\n{body or '[вложение]'}\\n"
     else:
         text += "\nСообщений пока нет."
     if len(messages) == 15:
@@ -462,7 +474,8 @@ async def my_ticket_begin_reply(callback: CallbackQuery, state: FSMContext) -> N
     await state.set_state(TicketReply.waiting_for_text)
     if callback.message:
         await callback.message.answer(
-            f"✉️ Напишите сообщение по обращению <b>#{ticket_id}</b> (до 4000 символов).\n"
+            f"✉️ Отправьте сообщение по обращению <b>#{ticket_id}</b>.\n"
+            "Можно отправить текст, фото или документ (до 10 МБ).\n"
             "Не отправляйте пароли, коды подтверждения и другие секреты.\n"
             "Для отмены отправьте /cancel."
         )
@@ -476,9 +489,16 @@ async def cancel_ticket_reply(message: Message, state: FSMContext) -> None:
 
 @router.message(TicketReply.waiting_for_text)
 async def save_ticket_reply(message: Message, state: FSMContext) -> None:
-    body = (message.text or "").strip()
-    if not body or len(body) > 4000:
-        await message.answer("Сообщение должно содержать от 1 до 4000 символов. Попробуйте ещё раз.")
+    body = (message.text or message.caption or "").strip()
+    file_id, file_type = _message_attachment(message)
+    if not body and not file_id:
+        await message.answer("Отправьте текст, фото или документ.")
+        return
+    if len(body) > 4000:
+        await message.answer("Текст сообщения не должен превышать 4000 символов.")
+        return
+    if message.document and message.document.file_size and message.document.file_size > 10 * 1024 * 1024:
+        await message.answer("Документ больше 10 МБ. Отправьте файл меньшего размера.")
         return
     data = await state.get_data()
     ticket_id = data.get("reply_ticket_id")
@@ -500,9 +520,10 @@ async def save_ticket_reply(message: Message, state: FSMContext) -> None:
                 await message.answer("Обращение закрыто или не найдено. Сообщение не отправлено.")
                 return
             await conn.execute(
-                """INSERT INTO ticket_messages (ticket_id, sender_id, sender_role, body)
-                   VALUES ($1, $2, 'user', $3)""",
-                ticket_id, message.from_user.id, body,
+                """INSERT INTO ticket_messages
+                   (ticket_id, sender_id, sender_role, body, telegram_file_id, file_type)
+                   VALUES ($1, $2, 'user', $3, $4, $5)""",
+                ticket_id, message.from_user.id, body or None, file_id, file_type,
             )
             await conn.execute(
                 "UPDATE tickets SET updated_at = NOW() WHERE id = $1",
@@ -515,34 +536,20 @@ async def save_ticket_reply(message: Message, state: FSMContext) -> None:
     if target_chat_id:
         notification_text = (
             f"💬 <b>Новое сообщение по обращению #{ticket_id}</b>\n"
-            f"Пользователь: <code>{message.from_user.id}</code>\n\n"
-            f"{html.escape(body)}"
+            f"Пользователь: <code>{message.from_user.id}</code>"
+            + (f"\n\n{html.escape(body)}" if body else "")
         )
         try:
-            # Reply to the original staff card when its message reference is available.
-            if ticket["staff_message_id"] and ticket["staff_chat_id"]:
-                try:
-                    await message.bot.send_message(
-                        target_chat_id,
-                        notification_text,
-                        reply_to_message_id=ticket["staff_message_id"],
-                    )
-                except Exception:
-                    logger.exception(
-                        "Reply notification failed for ticket #%s; retrying as a new staff message",
-                        ticket_id,
-                    )
-                    await message.bot.send_message(target_chat_id, notification_text)
+            reply_id = ticket["staff_message_id"] if ticket["staff_chat_id"] else None
+            if file_id and file_type == "photo":
+                await message.bot.send_photo(target_chat_id, file_id, caption=notification_text[:1000], reply_to_message_id=reply_id)
+            elif file_id and file_type == "document":
+                await message.bot.send_document(target_chat_id, file_id, caption=notification_text[:1000], reply_to_message_id=reply_id)
             else:
-                await message.bot.send_message(target_chat_id, notification_text)
+                await message.bot.send_message(target_chat_id, notification_text, reply_to_message_id=reply_id)
             delivered = True
         except Exception:
             logger.exception("Could not notify staff about user message for ticket #%s", ticket_id)
-    else:
-        logger.error(
-            "Could not notify staff about user message for ticket #%s: staff channel is not configured",
-            ticket_id,
-        )
 
     await state.clear()
     await message.answer(
