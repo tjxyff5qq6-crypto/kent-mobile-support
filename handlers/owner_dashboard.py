@@ -36,6 +36,15 @@ async def _overview() -> str:
     team = await p.fetchrow("""SELECT COUNT(*) FILTER (WHERE status IN ('new','in_progress','waiting')) active,
       COUNT(DISTINCT assigned_to) FILTER (WHERE status IN ('new','in_progress','waiting')) people
       FROM tickets WHERE assigned_to IS NOT NULL""")
+    team_members = await p.fetch("""SELECT t.assigned_to,
+      COUNT(*) AS active_count,
+      u.first_name, u.username
+      FROM tickets t
+      LEFT JOIN users u ON u.telegram_id=t.assigned_to
+      WHERE t.status IN ('new','in_progress','waiting')
+        AND t.assigned_to IS NOT NULL
+      GROUP BY t.assigned_to, u.first_name, u.username
+      ORDER BY active_count DESC, t.assigned_to""")
     return "\n".join([
       "📊 <b>Общая сводка KENT MOBILE</b>","","🎫 <b>Обращения</b>",
       f"Всего: <b>{t['total']}</b>",
@@ -47,7 +56,13 @@ async def _overview() -> str:
       f"Создано за 7 дней: <b>{a['d7']}</b>",
       f"Решено/закрыто за 7 дней: <b>{a['done7']}</b>","","👥 <b>Команда</b>",
       f"Активных обращений у сотрудников: <b>{team['active']}</b>",
-      f"Сотрудников с активными обращениями: <b>{team['people']}</b>","","⏱ <b>Качество</b>",
+      f"Сотрудников с активными обращениями: <b>{team['people']}</b>",
+      *([f"📌 <b>Загрузка сотрудников</b>"] +
+        [f"• {html.escape(x['first_name'] or ('@'+x['username'] if x['username'] else 'Сотрудник'))} "
+         f"({'@'+html.escape(x['username']) if x['username'] else 'ID '+str(x['assigned_to'])}) — "
+         f"<b>{x['active_count']}</b> активн. обращ."
+         for x in team_members] if team_members else ["📌 Сейчас нет сотрудников с активными обращениями."]),
+      "","⏱ <b>Качество</b>",
       (f"Среднее время первого ответа: <b>{r['minutes']} мин.</b> (измерено по {r['measured']} заявкам)"
        if r["minutes"] is not None else "Среднее время первого ответа: <i>пока нет данных</i>"),
       (f"Средняя оценка: <b>{rating['avg']}/5</b> · оценок: <b>{rating['amount']}</b>"
