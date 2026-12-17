@@ -42,6 +42,7 @@ def _owner_keyboard() -> InlineKeyboardMarkup:
             callback_data="owner:staff_stats",
         )],
         [InlineKeyboardButton(text="🚫 Чёрный список", callback_data="owner:blacklist")],
+        [InlineKeyboardButton(text="⏳ Временные блокировки", callback_data="owner:tempblocks")],
         [InlineKeyboardButton(text="⏸️ Переключить приём обращений", callback_data="owner:toggle_intake")],
         [InlineKeyboardButton(text="👥 Сотрудники", callback_data="owner:staff_list")],
         [InlineKeyboardButton(text="💬 Отзывы пользователей", callback_data="owner:feedback")],
@@ -51,6 +52,13 @@ def _owner_keyboard() -> InlineKeyboardMarkup:
 
 async def _is_owner(user_id: int) -> bool:
     return user_id in load_settings().owner_ids
+
+
+async def _is_admin_or_owner(user_id: int) -> bool:
+    if await _is_owner(user_id):
+        return True
+    role = await get_pool().fetchval("SELECT role FROM staff WHERE telegram_id = $1", user_id)
+    return role in ("admin", "owner")
 
 
 async def _staff_stats_text() -> str:
@@ -133,6 +141,14 @@ async def _staff_stats_text() -> str:
     return "\n".join(lines)
 
 
+@router.message(Command("stats"))
+async def admin_stats(message: Message) -> None:
+    if not await _is_admin_or_owner(message.from_user.id):
+        await message.answer("⛔ Статистика доступна администраторам и владельцу.")
+        return
+    await message.answer(await _staff_stats_text())
+
+
 @router.message(Command("admin"))
 async def owner_panel(message: Message) -> None:
     if not await _is_owner(message.from_user.id):
@@ -145,7 +161,10 @@ async def owner_panel(message: Message) -> None:
     await message.answer(
         "🛡 <b>Панель владельца KENT MOBILE</b>\n"
         f"Приём новых обращений: <b>{intake_status}</b>\n\n"
-        "Блокировка: <code>/block ID причина</code>\n"
+        "Блокировка навсегда: <code>/block ID причина</code>\n"
+        "Временная блокировка: <code>/tempblock ID МИНУТЫ причина</code>\n"
+        "Список временных блокировок: <code>/tempblocks</code>\n"
+        "Статистика: <code>/stats</code> (администратор/владелец)\n"
         "Разблокировка: <code>/unblock ID</code>\n"
         "Добавить сотрудника: <code>/staff_add ID specialist</code> или <code>/staff_add ID admin</code>\n"
         "Удалить сотрудника: <code>/staff_remove ID</code>\n"
@@ -198,7 +217,10 @@ async def owner_panel_callback(callback: CallbackQuery) -> None:
         await _edit_callback_message(callback,
             "🛡 <b>Панель владельца KENT MOBILE</b>\n"
             f"Приём новых обращений: <b>{intake_status}</b>\n\n"
-            "Блокировка: <code>/block ID причина</code>\n"
+            "Блокировка навсегда: <code>/block ID причина</code>\n"
+        "Временная блокировка: <code>/tempblock ID МИНУТЫ причина</code>\n"
+        "Список временных блокировок: <code>/tempblocks</code>\n"
+        "Статистика: <code>/stats</code> (администратор/владелец)\n"
             "Разблокировка: <code>/unblock ID</code>\n"
             "Добавить сотрудника: <code>/staff_add ID specialist</code>\n"
             "Удалить сотрудника: <code>/staff_remove ID</code>\n"
@@ -286,6 +308,135 @@ async def owner_block_user(message: Message) -> None:
     )
 
 
+@router.message(Command("tempblock"))
+async def owner_tempblock_user(message: Message) -> None:
+    if not await _is_owner(message.from_user.id):
+        await message.answer("⛔ Эта команда доступна только владельцу.")
+        return
+    parts = (message.text or "").split(maxsplit=3)
+    if len(parts) != 4 or not parts[1].isdigit() or not parts[2].isdigit() or len(parts[3].strip()) < 3:
+        await message.answer(
+            "Формат: <code>/tempblock ID МИНУТЫ причина</code>\n"
+            "Длительность: от 1 до 10080 минут (до 7 дней)."
+        )
+        return
+    user_id, minutes = int(parts[1]), int(parts[2])
+    reason = parts[3].strip()[:300]
+    if not 1 <= minutes <= 10080:
+        await message.answer("Длительность должна быть от 1 до 10080 минут.")
+        return
+    pool = get_pool()
+    exists = await pool.fetchval("SELECT telegram_id FROM users WHERE telegram_id = $1", user_id)
+    if exists is None:
+        await message.answer("Пользователь не найден. Он должен сначала запустить бота.")
+        return
+    current = await pool.fetchrow("SELECT is_blacklisted FROM user_restrictions WHERE user_id = $1", user_id)
+    if current and current["is_blacklisted"]:
+        await message.answer("Пользователь уже находится в постоянном чёрном списке.")
+        return
+    await pool.execute(
+        """INSERT INTO user_restrictions
+           (user_id, blocked_until, is_blacklisted, reason, updated_by, updated_at)
+           VALUES ($1, NOW() + ($2 * INTERVAL '1 minute'), FALSE, $3, $4, NOW())
+           ON CONFLICT (user_id) DO UPDATE SET
+             blocked_until = EXCLUDED.blocked_until, is_blacklisted = FALSE,
+             reason = EXCLUDED.reason, updated_by = EXCLUDED.updated_by, updated_at = NOW()""",
+        user_id, minutes, reason, message.from_user.id,
+    )
+    await pool.execute(
+        """INSERT INTO audit_logs (actor_id, action, details)
+           VALUES ($1, 'user_temp_blocked',
+                   jsonb_build_object('user_id', $2::bigint, 'minutes', $3::integer, 'reason', $4::text))""",
+        message.from_user.id, user_id, minutes, reason,
+    )
+    await message.answer(
+        f"⏳ Пользователь <code>{user_id}</code> заблокирован на <b>{minutes}</b> мин.\n"
+        f"Причина: {html.escape(reason)}"
+    )
+
+
+async def _tempblocks_view():
+    rows = await get_pool().fetch(
+        """SELECT r.user_id, r.blocked_until, r.reason, u.username, u.first_name
+           FROM user_restrictions r
+           LEFT JOIN users u ON u.telegram_id = r.user_id
+           WHERE r.is_blacklisted = FALSE AND r.blocked_until > NOW()
+           ORDER BY r.blocked_until ASC LIMIT 30"""
+    )
+    lines = ["⏳ <b>Активные временные блокировки</b>", ""]
+    buttons = []
+    for row in rows:
+        name = row["first_name"] or row["username"] or "Пользователь"
+        if row["username"]:
+            name += f" (@{row['username']})"
+        until = row["blocked_until"].strftime("%d.%m.%Y %H:%M")
+        lines.append(
+            f"ID: <code>{row['user_id']}</code> · {html.escape(name)}\n"
+            f"До: <b>{until}</b>\nПричина: {html.escape(row['reason'] or 'не указана')}"
+        )
+        buttons.append([InlineKeyboardButton(
+            text=f"Снять блокировку {row['user_id']}",
+            callback_data=f"owner:tempunblock:{row['user_id']}",
+        )])
+    if not rows:
+        lines.append("Активных временных блокировок нет.")
+    buttons.append([InlineKeyboardButton(text="🔄 Обновить", callback_data="owner:tempblocks")])
+    buttons.append([InlineKeyboardButton(text="⬅️ Панель владельца", callback_data="owner:panel")])
+    return "\n\n".join(lines), InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+@router.message(Command("tempblocks"))
+async def owner_tempblocks_command(message: Message) -> None:
+    if not await _is_owner(message.from_user.id):
+        await message.answer("⛔ Эта команда доступна только владельцу.")
+        return
+    text, keyboard = await _tempblocks_view()
+    await message.answer(text, reply_markup=keyboard)
+
+
+@router.callback_query(F.data == "owner:tempblocks")
+async def owner_tempblocks_callback(callback: CallbackQuery) -> None:
+    await callback.answer()
+    if not await _is_owner(callback.from_user.id):
+        await _edit_callback_message(callback, "⛔ Нет доступа.")
+        return
+    text, keyboard = await _tempblocks_view()
+    await _edit_callback_message(callback, text, reply_markup=keyboard)
+
+
+@router.callback_query(F.data.startswith("owner:tempunblock:"))
+async def owner_tempunblock_callback(callback: CallbackQuery) -> None:
+    await callback.answer()
+    if not await _is_owner(callback.from_user.id):
+        await _edit_callback_message(callback, "⛔ Нет доступа.")
+        return
+    try:
+        user_id = int((callback.data or "").rsplit(":", 1)[1])
+    except ValueError:
+        return
+    pool = get_pool()
+    changed = await pool.fetchval(
+        """UPDATE user_restrictions
+           SET blocked_until = NULL, reason = NULL, updated_by = $2, updated_at = NOW()
+           WHERE user_id = $1 AND is_blacklisted = FALSE AND blocked_until IS NOT NULL
+           RETURNING user_id""",
+        user_id, callback.from_user.id,
+    )
+    if changed is not None:
+        await pool.execute(
+            """INSERT INTO audit_logs (actor_id, action, details)
+               VALUES ($1, 'user_temp_unblocked', jsonb_build_object('user_id', $2::bigint))""",
+            callback.from_user.id, user_id,
+        )
+    text, keyboard = await _tempblocks_view()
+    prefix = (
+        f"✅ Блокировка пользователя <code>{user_id}</code> снята.\n\n"
+        if changed is not None
+        else "ℹ️ Активная блокировка не найдена.\n\n"
+    )
+    await _edit_callback_message(callback, prefix + text, reply_markup=keyboard)
+
+
 @router.message(Command("unblock"))
 async def owner_unblock_command(message: Message) -> None:
     if not await _is_owner(message.from_user.id):
@@ -299,8 +450,8 @@ async def owner_unblock_command(message: Message) -> None:
     pool = get_pool()
     changed = await pool.fetchval(
         """UPDATE user_restrictions
-           SET is_blacklisted = FALSE, reason = NULL, updated_by = $2, updated_at = NOW()
-           WHERE user_id = $1 AND is_blacklisted = TRUE
+           SET is_blacklisted = FALSE, blocked_until = NULL, reason = NULL, updated_by = $2, updated_at = NOW()
+           WHERE user_id = $1 AND (is_blacklisted = TRUE OR blocked_until IS NOT NULL)
            RETURNING user_id""",
         user_id, message.from_user.id,
     )
@@ -309,7 +460,7 @@ async def owner_unblock_command(message: Message) -> None:
         return
     await pool.execute(
         """INSERT INTO audit_logs (actor_id, action, details)
-           VALUES ($1, 'user_unblacklisted', jsonb_build_object('user_id', $2::bigint))""",
+           VALUES ($1, 'user_restriction_removed', jsonb_build_object('user_id', $2::bigint))""",
         message.from_user.id, user_id,
     )
     await message.answer(f"✅ Пользователь <code>{user_id}</code> разблокирован.")
@@ -328,15 +479,15 @@ async def owner_unblock_callback(callback: CallbackQuery) -> None:
     pool = get_pool()
     changed = await pool.fetchval(
         """UPDATE user_restrictions
-           SET is_blacklisted = FALSE, reason = NULL, updated_by = $2, updated_at = NOW()
-           WHERE user_id = $1 AND is_blacklisted = TRUE
+           SET is_blacklisted = FALSE, blocked_until = NULL, reason = NULL, updated_by = $2, updated_at = NOW()
+           WHERE user_id = $1 AND (is_blacklisted = TRUE OR blocked_until IS NOT NULL)
            RETURNING user_id""",
         user_id, callback.from_user.id,
     )
     if changed is not None:
         await pool.execute(
             """INSERT INTO audit_logs (actor_id, action, details)
-               VALUES ($1, 'user_unblacklisted', jsonb_build_object('user_id', $2::bigint))""",
+               VALUES ($1, 'user_restriction_removed', jsonb_build_object('user_id', $2::bigint))""",
             callback.from_user.id, user_id,
         )
     text, keyboard = await _blacklist_view()
