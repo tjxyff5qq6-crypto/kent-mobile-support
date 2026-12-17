@@ -1,6 +1,7 @@
 import html
 
 from aiogram import Router, F
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -14,6 +15,24 @@ router = Router()
 
 class ProfileEdit(StatesGroup):
     waiting_for_game_nick = State()
+
+
+async def _edit_callback_message(callback: CallbackQuery, *args, **kwargs) -> None:
+    if callback.message is None:
+        return
+    try:
+        await callback.message.edit_text(*args, **kwargs)
+    except TelegramBadRequest as exc:
+        if "message is not modified" not in str(exc).lower():
+            raise
+
+
+def _main_menu_text() -> str:
+    return "🚀 <b>KENT MOBILE</b>\n\nЦентр технической поддержки.\nВыберите нужный раздел:"
+
+
+def _main_menu_markup() -> InlineKeyboardMarkup:
+    return main_menu()
 
 
 @router.message(CommandStart())
@@ -33,8 +52,8 @@ async def start_handler(message: Message) -> None:
             user.id, user.username, user.first_name or "",
         )
     await message.answer(
-        "🚀 <b>KENT MOBILE</b>\n\nЦентр технической поддержки.\nВыберите нужный раздел:",
-        reply_markup=main_menu(),
+        _main_menu_text(),
+        reply_markup=_main_menu_markup(),
     )
 
 
@@ -57,9 +76,10 @@ async def profile_handler(callback: CallbackQuery) -> None:
     if callback.message is None:
         return
     if row is None:
-        await callback.message.answer(
+        await _edit_callback_message(
+            callback,
             "Профиль не найден. Нажмите /start, чтобы зарегистрироваться.",
-            reply_markup=main_menu(),
+            reply_markup=_main_menu_markup(),
         )
         return
 
@@ -67,7 +87,8 @@ async def profile_handler(callback: CallbackQuery) -> None:
     game_nick = row["game_nick"] or "Не указан"
     created = row["created_at"].strftime("%d.%m.%Y") if row["created_at"] else "—"
 
-    await callback.message.answer(
+    await _edit_callback_message(
+        callback,
         "👤 <b>Ваш профиль</b>\n\n"
         f"Telegram ID: <code>{row['telegram_id']}</code>\n"
         f"Имя: {html.escape(row['first_name'] or '')}\n"
@@ -86,24 +107,27 @@ async def profile_handler(callback: CallbackQuery) -> None:
 @router.callback_query(F.data == "information")
 async def information_handler(callback: CallbackQuery) -> None:
     await callback.answer()
-    if callback.message:
-        await callback.message.answer(
-            "ℹ️ <b>Информация KENT MOBILE</b>\n\n"
-            "<b>О проекте</b>\nАвтоматизированная система поддержки KENT MOBILE.\n\n"
-            "<b>Правила обращений</b>\nУкажите игровой ник, тему и подробное описание. "
-            "Перед отправкой проверьте данные. Не отправляйте пароли и коды подтверждения.\n\n"
-            "<b>FAQ</b>\nСтатус и ответы по обращению будут доступны в разделе «Мои обращения»."
-        )
+    await _edit_callback_message(
+        callback,
+        "ℹ️ <b>Информация KENT MOBILE</b>\n\n"
+        "<b>О проекте</b>\nАвтоматизированная система поддержки KENT MOBILE.\n\n"
+        "<b>Правила обращений</b>\nУкажите игровой ник, тему и подробное описание. "
+        "Перед отправкой проверьте данные. Не отправляйте пароли и коды подтверждения.\n\n"
+        "<b>FAQ</b>\nСтатус и ответы по обращению будут доступны в разделе «Мои обращения».",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="⬅️ Главное меню", callback_data="main_menu")],
+        ]),
+    )
 
 
 @router.callback_query(F.data == "main_menu")
 async def main_menu_handler(callback: CallbackQuery) -> None:
     await callback.answer()
-    if callback.message:
-        await callback.message.answer(
-            "🚀 <b>KENT MOBILE</b>\n\nЦентр технической поддержки.\nВыберите нужный раздел:",
-            reply_markup=main_menu(),
-        )
+    await _edit_callback_message(
+        callback,
+        _main_menu_text(),
+        reply_markup=_main_menu_markup(),
+    )
 
 
 @router.callback_query(F.data == "profile:edit_nick")
