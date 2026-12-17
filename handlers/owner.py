@@ -23,6 +23,7 @@ def _owner_keyboard() -> InlineKeyboardMarkup:
         )],
         [InlineKeyboardButton(text="🚫 Чёрный список", callback_data="owner:blacklist")],
         [InlineKeyboardButton(text="⏸️ Переключить приём обращений", callback_data="owner:toggle_intake")],
+        [InlineKeyboardButton(text="👥 Сотрудники", callback_data="owner:staff_list")],
     ])
 
 
@@ -118,7 +119,9 @@ async def owner_panel(message: Message) -> None:
     await message.answer(
         "🛡 <b>Панель владельца KENT MOBILE</b>\n\n"
         "Блокировка: <code>/block ID причина</code>\n"
-        "Разблокировка: <code>/unblock ID</code>",
+        "Разблокировка: <code>/unblock ID</code>\\n"
+        "Добавить сотрудника: <code>/staff_add ID specialist</code> или <code>/staff_add ID admin</code>\\n"
+        "Удалить сотрудника: <code>/staff_remove ID</code>",
         reply_markup=_owner_keyboard(),
     )
 
@@ -334,3 +337,105 @@ async def owner_toggle_intake(callback: CallbackQuery) -> None:
             if paused else "✅ Приём новых обращений снова открыт.",
             reply_markup=_owner_keyboard(),
         )
+
+
+@router.callback_query(F.data == "owner:staff_list")
+async def owner_staff_list(callback: CallbackQuery) -> None:
+    await callback.answer()
+    if not await _is_owner(callback.from_user.id):
+        if callback.message:
+            await callback.message.answer("⛔ Нет доступа.")
+        return
+    pool = get_pool()
+    rows = await pool.fetch(
+        """SELECT s.telegram_id, s.role, u.first_name, u.username
+           FROM staff s
+           LEFT JOIN users u ON u.telegram_id = s.telegram_id
+           ORDER BY s.role, s.telegram_id"""
+    )
+    lines = ["👥 <b>Сотрудники KENT MOBILE</b>", ""]
+    for row in rows:
+        name = row["first_name"] or "Без имени"
+        if row["username"]:
+            name += f" (@{row['username']})"
+        lines.append(
+            f"• <b>{html.escape(name)}</b> — {html.escape(row['role'])}\n"
+            f"ID: <code>{row['telegram_id']}</code>"
+        )
+    if not rows:
+        lines.append("В таблице пока нет сотрудников. Владельцы из OWNER_IDS имеют доступ автоматически.")
+    lines.append(
+        "\nДобавить: <code>/staff_add ID specialist</code> или <code>/staff_add ID admin</code>\n"
+        "Удалить: <code>/staff_remove ID</code>"
+    )
+    if callback.message:
+        await callback.message.answer(
+            "\n\n".join(lines),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🔄 Обновить", callback_data="owner:staff_list")],
+                [InlineKeyboardButton(text="⬅️ Панель владельца", callback_data="owner:panel")],
+            ]),
+        )
+
+
+@router.message(Command("staff_add"))
+async def owner_add_staff(message: Message) -> None:
+    if not await _is_owner(message.from_user.id):
+        await message.answer("⛔ Эта команда доступна только владельцу.")
+        return
+    parts = (message.text or "").split()
+    if len(parts) != 3 or not parts[1].isdigit() or parts[2] not in ("admin", "specialist"):
+        await message.answer(
+            "Формат: <code>/staff_add ID specialist</code> или <code>/staff_add ID admin</code>"
+        )
+        return
+    user_id = int(parts[1])
+    role = parts[2]
+    if user_id in load_settings().owner_ids:
+        await message.answer("Этот пользователь уже является владельцем через OWNER_IDS.")
+        return
+    pool = get_pool()
+    await pool.execute(
+        """INSERT INTO staff (telegram_id, role, added_by)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (telegram_id) DO UPDATE SET role = EXCLUDED.role, added_by = EXCLUDED.added_by""",
+        user_id, role, message.from_user.id,
+    )
+    await pool.execute(
+        """INSERT INTO audit_logs (actor_id, action, details)
+           VALUES ($1, 'staff_added',
+                   jsonb_build_object('staff_id', $2::bigint, 'role', $3::text))""",
+        message.from_user.id, user_id, role,
+    )
+    await message.answer(
+        f"✅ Сотрудник <code>{user_id}</code> добавлен с ролью <b>{role}</b>."
+    )
+
+
+@router.message(Command("staff_remove"))
+async def owner_remove_staff(message: Message) -> None:
+    if not await _is_owner(message.from_user.id):
+        await message.answer("⛔ Эта команда доступна только владельцу.")
+        return
+    parts = (message.text or "").split()
+    if len(parts) != 2 or not parts[1].isdigit():
+        await message.answer("Формат: <code>/staff_remove ID</code>")
+        return
+    user_id = int(parts[1])
+    if user_id in load_settings().owner_ids:
+        await message.answer("Нельзя удалить владельца, заданного через OWNER_IDS.")
+        return
+    pool = get_pool()
+    removed = await pool.fetchval(
+        "DELETE FROM staff WHERE telegram_id = $1 RETURNING telegram_id",
+        user_id,
+    )
+    if removed is None:
+        await message.answer("Такого сотрудника нет в списке.")
+        return
+    await pool.execute(
+        """INSERT INTO audit_logs (actor_id, action, details)
+           VALUES ($1, 'staff_removed', jsonb_build_object('staff_id', $2::bigint))""",
+        message.from_user.id, user_id,
+    )
+    await message.answer(f"✅ Сотрудник <code>{user_id}</code> удалён из списка.")
