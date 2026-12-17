@@ -161,6 +161,8 @@ def _owner_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="👥 Сотрудники", callback_data="owner:staff_list")],
         [InlineKeyboardButton(text="💬 Отзывы пользователей", callback_data="owner:feedback")],
         [InlineKeyboardButton(text="📜 Журнал действий", callback_data="owner:audit")],
+        [InlineKeyboardButton(text="📊 Общая сводка", callback_data="owner:overview")],
+        [InlineKeyboardButton(text="🎫 Обращения", callback_data="owner:tickets:all:0")],
         [InlineKeyboardButton(text="🖥 Техническое состояние", callback_data="owner:health")],
     ])
 
