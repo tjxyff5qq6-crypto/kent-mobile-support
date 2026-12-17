@@ -160,9 +160,11 @@ async def continue_ticket(callback: CallbackQuery, state: FSMContext) -> None:
         if nick:
             await state.update_data(game_nick=nick)
             await state.set_state(TicketForm.waiting_for_subject)
+            subject_hint = CATEGORY_GUIDANCE.get(data.get("category_key"), {}).get("subject", "")
             await _edit_user_callback_message(callback,
                 f"Игровой ник: <b>{html.escape(nick)}</b>\n\n"
-                "Введите тему обращения (от 5 до 100 символов).",
+                + (f"{subject_hint}\n" if subject_hint else "")
+                + "Введите тему обращения (от 5 до 100 символов).",
                 reply_markup=_cancel_keyboard(),
             )
         else:
