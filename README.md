@@ -72,6 +72,6 @@ GitHub Actions runs these checks on pushes and pull requests.
 
 ## Operations still requiring setup
 
-- Automated off-site database backups and a verified restore procedure are not yet configured.
+- `scripts/backup_to_staff.py` creates a PostgreSQL custom-format dump and sends it to the existing private STAFF channel. It requires a separate scheduled Render Cron Job with `pg_dump` installed and the `DATABASE_URL`, `BOT_TOKEN`, and `STAFF_CHANNEL_ID` environment variables. The job is not scheduled until its Render service is created and configured; restore testing is still required.
 - Render's free service tier does not guarantee continuous 24/7 availability. Choose a paid always-on plan if that uptime requirement is mandatory.
 - Final acceptance testing still requires separate real Telegram user and staff accounts, including photo/video album tests in both directions.
