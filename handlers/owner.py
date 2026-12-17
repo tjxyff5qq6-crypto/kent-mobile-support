@@ -21,6 +21,7 @@ def _owner_keyboard() -> InlineKeyboardMarkup:
             text="📊 Статистика сотрудников",
             callback_data="owner:staff_stats",
         )],
+        [InlineKeyboardButton(text="🚫 Чёрный список", callback_data="owner:blacklist")],
     ])
 
 
@@ -114,7 +115,9 @@ async def owner_panel(message: Message) -> None:
         await message.answer("⛔ Эта команда доступна только владельцу.")
         return
     await message.answer(
-        "🛡 <b>Панель владельца KENT MOBILE</b>",
+        "🛡 <b>Панель владельца KENT MOBILE</b>\n\n"
+        "Блокировка: <code>/block ID причина</code>\n"
+        "Разблокировка: <code>/unblock ID</code>",
         reply_markup=_owner_keyboard(),
     )
 
@@ -152,6 +155,145 @@ async def owner_panel_callback(callback: CallbackQuery) -> None:
         return
     if callback.message:
         await callback.message.answer(
-            "🛡 <b>Панель владельца KENT MOBILE</b>",
+            "🛡 <b>Панель владельца KENT MOBILE</b>\n\n"
+            "Блокировка: <code>/block ID причина</code>\n"
+            "Разблокировка: <code>/unblock ID</code>",
             reply_markup=_owner_keyboard(),
         )
+
+
+@router.callback_query(F.data == "owner:blacklist")
+async def owner_blacklist(callback: CallbackQuery) -> None:
+    await callback.answer()
+    if not await _is_owner(callback.from_user.id):
+        if callback.message:
+            await callback.message.answer("⛔ Нет доступа.")
+        return
+    pool = get_pool()
+    rows = await pool.fetch(
+        """SELECT r.user_id, r.reason, u.username, u.first_name
+           FROM user_restrictions r
+           LEFT JOIN users u ON u.telegram_id = r.user_id
+           WHERE r.is_blacklisted = TRUE
+           ORDER BY r.updated_at DESC LIMIT 20"""
+    )
+    lines = ["🚫 <b>Чёрный список KENT MOBILE</b>", ""]
+    buttons = []
+    for row in rows:
+        name = row["first_name"] or row["username"] or "Пользователь"
+        if row["username"]:
+            name += f" (@{row['username']})"
+        lines.append(
+            f"ID: <code>{row['user_id']}</code> · {html.escape(name)}\n"
+            f"Причина: {html.escape(row['reason'] or 'не указана')}"
+        )
+        buttons.append([InlineKeyboardButton(
+            text=f"Разблокировать {row['user_id']}",
+            callback_data=f"owner:unblock:{row['user_id']}",
+        )])
+    if not rows:
+        lines.append("Список пуст.")
+    buttons.append([InlineKeyboardButton(text="⬅️ Панель владельца", callback_data="owner:panel")])
+    if callback.message:
+        await callback.message.answer(
+            "\n\n".join(lines),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+        )
+
+
+@router.message(Command("block"))
+async def owner_block_user(message: Message) -> None:
+    if not await _is_owner(message.from_user.id):
+        await message.answer("⛔ Эта команда доступна только владельцу.")
+        return
+    parts = (message.text or "").split(maxsplit=2)
+    if len(parts) < 3 or not parts[1].isdigit() or len(parts[2].strip()) < 3:
+        await message.answer("Формат: <code>/block ID причина</code>")
+        return
+    user_id = int(parts[1])
+    reason = parts[2].strip()[:300]
+    pool = get_pool()
+    exists = await pool.fetchval("SELECT telegram_id FROM users WHERE telegram_id = $1", user_id)
+    if exists is None:
+        await message.answer("Пользователь не найден. Он должен сначала запустить бота.")
+        return
+    await pool.execute(
+        """INSERT INTO user_restrictions
+           (user_id, is_blacklisted, reason, updated_by, updated_at)
+           VALUES ($1, TRUE, $2, $3, NOW())
+           ON CONFLICT (user_id) DO UPDATE SET
+             is_blacklisted = TRUE, blocked_until = NULL, reason = EXCLUDED.reason,
+             updated_by = EXCLUDED.updated_by, updated_at = NOW()""",
+        user_id, reason, message.from_user.id,
+    )
+    await pool.execute(
+        """INSERT INTO audit_logs (actor_id, action, details)
+           VALUES ($1, 'user_blacklisted',
+                   jsonb_build_object('user_id', $2::bigint, 'reason', $3::text))""",
+        message.from_user.id, user_id, reason,
+    )
+    await message.answer(
+        f"🚫 Пользователь <code>{user_id}</code> добавлен в чёрный список.\n"
+        f"Причина: {html.escape(reason)}"
+    )
+
+
+@router.message(Command("unblock"))
+async def owner_unblock_command(message: Message) -> None:
+    if not await _is_owner(message.from_user.id):
+        await message.answer("⛔ Эта команда доступна только владельцу.")
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) != 2 or not parts[1].isdigit():
+        await message.answer("Формат: <code>/unblock ID</code>")
+        return
+    user_id = int(parts[1])
+    pool = get_pool()
+    changed = await pool.fetchval(
+        """UPDATE user_restrictions
+           SET is_blacklisted = FALSE, reason = NULL, updated_by = $2, updated_at = NOW()
+           WHERE user_id = $1 AND is_blacklisted = TRUE
+           RETURNING user_id""",
+        user_id, message.from_user.id,
+    )
+    if changed is None:
+        await message.answer("Пользователь не найден в чёрном списке.")
+        return
+    await pool.execute(
+        """INSERT INTO audit_logs (actor_id, action, details)
+           VALUES ($1, 'user_unblacklisted', jsonb_build_object('user_id', $2::bigint))""",
+        message.from_user.id, user_id,
+    )
+    await message.answer(f"✅ Пользователь <code>{user_id}</code> разблокирован.")
+
+
+@router.callback_query(F.data.startswith("owner:unblock:"))
+async def owner_unblock_callback(callback: CallbackQuery) -> None:
+    await callback.answer()
+    if not await _is_owner(callback.from_user.id):
+        if callback.message:
+            await callback.message.answer("⛔ Нет доступа.")
+        return
+    try:
+        user_id = int((callback.data or "").rsplit(":", 1)[1])
+    except ValueError:
+        return
+    pool = get_pool()
+    changed = await pool.fetchval(
+        """UPDATE user_restrictions
+           SET is_blacklisted = FALSE, reason = NULL, updated_by = $2, updated_at = NOW()
+           WHERE user_id = $1 AND is_blacklisted = TRUE
+           RETURNING user_id""",
+        user_id, callback.from_user.id,
+    )
+    if changed is None:
+        if callback.message:
+            await callback.message.answer("Пользователь уже разблокирован или не найден.")
+        return
+    await pool.execute(
+        """INSERT INTO audit_logs (actor_id, action, details)
+           VALUES ($1, 'user_unblacklisted', jsonb_build_object('user_id', $2::bigint))""",
+        callback.from_user.id, user_id,
+    )
+    if callback.message:
+        await callback.message.answer(f"✅ Пользователь <code>{user_id}</code> разблокирован.")
