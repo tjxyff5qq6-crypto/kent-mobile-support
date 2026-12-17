@@ -122,7 +122,7 @@ async def owner_panel(message: Message) -> None:
         "Блокировка: <code>/block ID причина</code>\n"
         "Разблокировка: <code>/unblock ID</code>\n"
         "Добавить сотрудника: <code>/staff_add ID specialist</code> или <code>/staff_add ID admin</code>\n"
-        "Удалить сотрудника: <code>/staff_remove ID</code>\\n"
+        "Удалить сотрудника: <code>/staff_remove ID</code>\n"
         "Переназначить обращение: <code>/reassign TICKET_ID STAFF_ID</code>",
         reply_markup=_owner_keyboard(),
     )
@@ -500,7 +500,10 @@ async def owner_reassign_ticket(message: Message) -> None:
                 message.from_user.id, ticket_id, old_assignee, staff_id,
             )
 
-    await _refresh_card(message.bot, ticket_id)
+    try:
+        await _refresh_card(message.bot, ticket_id)
+    except Exception:
+        pass
     try:
         await message.bot.send_message(
             staff_id,
