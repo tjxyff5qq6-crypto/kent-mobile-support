@@ -1,7 +1,9 @@
 import asyncio
 import html
 import json
+import sys
 import time
+from pathlib import Path
 from collections import deque
 
 from aiogram import F, Router
@@ -21,6 +23,7 @@ from handlers.staff import _refresh_card, notify_ticket_assignment
 router = Router()
 _PROCESS_STARTED_AT = time.monotonic()
 _UPDATE_METRICS = deque()
+_BACKUP_RUNNING = False
 
 
 def record_update(duration_ms: float, failed: bool = False) -> None:
@@ -164,6 +167,7 @@ def _owner_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="📊 Общая сводка", callback_data="owner:overview")],
         [InlineKeyboardButton(text="🎫 Обращения", callback_data="owner:tickets:all:0")],
         [InlineKeyboardButton(text="🖥 Техническое состояние", callback_data="owner:health")],
+        [InlineKeyboardButton(text="🗄 Создать резервную копию", callback_data="owner:backup")],
     ])
 
 
@@ -1149,6 +1153,64 @@ async def owner_audit_log(callback: CallbackQuery) -> None:
             "\n\n".join(lines),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="🔄 Обновить журнал", callback_data="owner:audit")],
+                [InlineKeyboardButton(text="⬅️ Панель владельца", callback_data="owner:panel")],
+            ]),
+        )
+
+
+@router.callback_query(F.data == "owner:backup")
+async def owner_create_backup(callback: CallbackQuery) -> None:
+    global _BACKUP_RUNNING
+    await callback.answer()
+    if not await _is_owner(callback.from_user.id):
+        if callback.message:
+            await _edit_callback_message(callback, "⛔ Создавать резервные копии может только владелец.")
+        return
+    if _BACKUP_RUNNING:
+        if callback.message:
+            await _edit_callback_message(callback, "⏳ Резервное копирование уже выполняется. Подождите завершения.")
+        return
+
+    script_path = Path(__file__).resolve().parent.parent / "scripts" / "backup_to_staff.py"
+    if not script_path.is_file():
+        if callback.message:
+            await _edit_callback_message(callback, "❌ Не найден файл scripts/backup_to_staff.py.")
+        return
+
+    _BACKUP_RUNNING = True
+    if callback.message:
+        await _edit_callback_message(callback, "⏳ <b>Создаю резервную копию KENT MOBILE…</b>\nЭто может занять несколько минут.")
+
+    try:
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            str(script_path),
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            _, _ = await asyncio.wait_for(process.communicate(), timeout=900)
+        except asyncio.TimeoutError:
+            process.kill()
+            await process.wait()
+            result_text = "⌛ Создание копии превысило лимит времени (15 минут). Проверьте доступность базы данных."
+        else:
+            result_text = (
+                "✅ <b>Резервная копия создана и отправлена в закрытый STAFF-канал.</b>"
+                if process.returncode == 0
+                else "❌ <b>Не удалось создать резервную копию.</b> Проверьте логи Render: возможно, не установлен pg_dump или база временно недоступна."
+            )
+    except Exception:
+        result_text = "❌ <b>Не удалось запустить резервное копирование.</b> Проверьте логи Render."
+    finally:
+        _BACKUP_RUNNING = False
+
+    if callback.message:
+        await _edit_callback_message(
+            callback,
+            result_text,
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🔄 Создать ещё раз", callback_data="owner:backup")],
                 [InlineKeyboardButton(text="⬅️ Панель владельца", callback_data="owner:panel")],
             ]),
         )
