@@ -144,7 +144,13 @@ async def profile_edit_nick(callback: CallbackQuery, state: FSMContext) -> None:
 @router.message(ProfileEdit.waiting_for_game_nick, Command("cancel"))
 async def profile_cancel_edit(message: Message, state: FSMContext) -> None:
     await state.clear()
-    await message.answer("Изменение игрового ника отменено.")
+    await message.answer(
+        "Изменение игрового ника отменено.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="👤 Открыть профиль", callback_data="profile")],
+            [InlineKeyboardButton(text="⬅️ Главное меню", callback_data="main_menu")],
+        ]),
+    )
 
 
 @router.message(ProfileEdit.waiting_for_game_nick)
@@ -165,5 +171,9 @@ async def profile_save_nick(message: Message, state: FSMContext) -> None:
     await state.clear()
     await message.answer(
         f"✅ Игровой ник обновлён: <b>{html.escape(nick)}</b>\n"
-        "Новый ник будет автоматически подставляться в следующие обращения."
+        "Новый ник будет автоматически подставляться в следующие обращения.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="👤 Открыть профиль", callback_data="profile")],
+            [InlineKeyboardButton(text="⬅️ Главное меню", callback_data="main_menu")],
+        ]),
     )
