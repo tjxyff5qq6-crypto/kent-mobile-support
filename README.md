@@ -58,6 +58,9 @@ The local webhook also needs a public HTTPS endpoint reachable by Telegram. For 
 
 ## Tests
 
+See [ACCEPTANCE_TESTS.md](ACCEPTANCE_TESTS.md) for the manual Telegram acceptance checklist.
+
+
 Run syntax checks and unit tests:
 
 ```bash
