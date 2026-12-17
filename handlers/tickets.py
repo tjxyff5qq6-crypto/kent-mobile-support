@@ -437,7 +437,7 @@ async def my_ticket_view(callback: CallbackQuery) -> None:
             elif item["file_type"] == "document":
                 body += "\n📎 Документ"
             stamp = item["created_at"].strftime("%d.%m %H:%M")
-            text += f"\\n<b>{role}</b> · {stamp}\\n{body or '[вложение]'}\\n"
+            text += f"\n<b>{role}</b> · {stamp}\n{body or '[вложение]'}\n"
     else:
         text += "\nСообщений пока нет."
     if len(messages) == 15:
