@@ -118,8 +118,13 @@ async def owner_panel(message: Message) -> None:
     if not await _is_owner(message.from_user.id):
         await message.answer("⛔ Эта команда доступна только владельцу.")
         return
+    intake_paused = await get_pool().fetchval(
+        "SELECT value FROM app_settings WHERE key = 'intake_paused'"
+    )
+    intake_status = "приостановлен" if intake_paused == "true" else "открыт"
     await message.answer(
-        "🛡 <b>Панель владельца KENT MOBILE</b>\n\n"
+        "🛡 <b>Панель владельца KENT MOBILE</b>\n"
+        f"Приём новых обращений: <b>{intake_status}</b>\n\n"
         "Блокировка: <code>/block ID причина</code>\n"
         "Разблокировка: <code>/unblock ID</code>\n"
         "Добавить сотрудника: <code>/staff_add ID specialist</code> или <code>/staff_add ID admin</code>\n"
@@ -161,8 +166,13 @@ async def owner_panel_callback(callback: CallbackQuery) -> None:
             await callback.message.answer("⛔ Нет доступа.")
         return
     if callback.message:
+        intake_paused = await get_pool().fetchval(
+            "SELECT value FROM app_settings WHERE key = 'intake_paused'"
+        )
+        intake_status = "приостановлен" if intake_paused == "true" else "открыт"
         await callback.message.answer(
-            "🛡 <b>Панель владельца KENT MOBILE</b>\n\n"
+            "🛡 <b>Панель владельца KENT MOBILE</b>\n"
+            f"Приём новых обращений: <b>{intake_status}</b>\n\n"
             "Блокировка: <code>/block ID причина</code>\n"
             "Разблокировка: <code>/unblock ID</code>\n"
             "Добавить сотрудника: <code>/staff_add ID specialist</code>\n"
