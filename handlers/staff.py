@@ -368,24 +368,27 @@ async def send_staff_reply(message: Message, state: FSMContext) -> None:
             f"Обращение <b>#{ticket_id}</b>"
             + (f"\n\n{html.escape(body)}" if body else "")
         )
-        if file_id and file_type == "photo":
-            sent_media = await message.bot.send_photo(
-                ticket["user_id"], file_id,
-                caption=f"💬 Ответ поддержки KENT MOBILE · обращение #{ticket_id}",
-            )
-            if body:
-                await message.bot.send_message(
-                    ticket["user_id"], html.escape(body),
-                    reply_to_message_id=sent_media.message_id,
+        if file_id and file_type in ("photo", "document"):
+            caption = f"💬 Ответ поддержки KENT MOBILE · обращение #{ticket_id}"
+            escaped_body = html.escape(body)
+            body_in_caption = bool(body) and len(caption) + 2 + len(escaped_body) <= 1024
+            if body_in_caption:
+                caption += f"\n\n{escaped_body}"
+
+            if file_type == "photo":
+                sent_media = await message.bot.send_photo(
+                    ticket["user_id"], file_id, caption=caption,
                 )
-        elif file_id and file_type == "document":
-            sent_media = await message.bot.send_document(
-                ticket["user_id"], file_id,
-                caption=f"💬 Ответ поддержки KENT MOBILE · обращение #{ticket_id}",
-            )
-            if body:
+            else:
+                sent_media = await message.bot.send_document(
+                    ticket["user_id"], file_id, caption=caption,
+                )
+
+            # Telegram captions are limited to 1024 characters. Keep longer
+            # replies as a separate message, linked to the delivered attachment.
+            if body and not body_in_caption:
                 await message.bot.send_message(
-                    ticket["user_id"], html.escape(body),
+                    ticket["user_id"], escaped_body,
                     reply_to_message_id=sent_media.message_id,
                 )
         else:
