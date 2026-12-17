@@ -433,9 +433,9 @@ async def my_ticket_view(callback: CallbackQuery) -> None:
             role = "Вы" if item["sender_role"] == "user" else "Поддержка KENT MOBILE"
             body = html.escape(item["body"] or "")
             if item["file_type"] == "photo":
-                body += "\\n📷 Фото"
+                body += "\n📷 Фото"
             elif item["file_type"] == "document":
-                body += "\\n📎 Документ"
+                body += "\n📎 Документ"
             stamp = item["created_at"].strftime("%d.%m %H:%M")
             text += f"\\n<b>{role}</b> · {stamp}\\n{body or '[вложение]'}\\n"
     else:
@@ -542,9 +542,27 @@ async def save_ticket_reply(message: Message, state: FSMContext) -> None:
         try:
             reply_id = ticket["staff_message_id"] if ticket["staff_chat_id"] else None
             if file_id and file_type == "photo":
-                await message.bot.send_photo(target_chat_id, file_id, caption=notification_text[:1000], reply_to_message_id=reply_id)
+                sent_media = await message.bot.send_photo(
+                    target_chat_id, file_id,
+                    caption=f"💬 Новое сообщение по обращению #{ticket_id}",
+                    reply_to_message_id=reply_id,
+                )
+                if body:
+                    await message.bot.send_message(
+                        target_chat_id, notification_text,
+                        reply_to_message_id=sent_media.message_id,
+                    )
             elif file_id and file_type == "document":
-                await message.bot.send_document(target_chat_id, file_id, caption=notification_text[:1000], reply_to_message_id=reply_id)
+                sent_media = await message.bot.send_document(
+                    target_chat_id, file_id,
+                    caption=f"💬 Новое сообщение по обращению #{ticket_id}",
+                    reply_to_message_id=reply_id,
+                )
+                if body:
+                    await message.bot.send_message(
+                        target_chat_id, notification_text,
+                        reply_to_message_id=sent_media.message_id,
+                    )
             else:
                 await message.bot.send_message(target_chat_id, notification_text, reply_to_message_id=reply_id)
             delivered = True
