@@ -1,5 +1,9 @@
+import asyncio
 import html
 import json
+import os
+import shutil
+import time
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
@@ -16,6 +20,7 @@ from database.connection import get_pool
 from handlers.staff import _refresh_card, notify_ticket_assignment
 
 router = Router()
+_PROCESS_STARTED_AT = time.monotonic()
 
 async def _edit_callback_message(callback: CallbackQuery, *args, **kwargs) -> None:
     if not callback.message:
@@ -136,7 +141,179 @@ def _owner_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="👥 Сотрудники", callback_data="owner:staff_list")],
         [InlineKeyboardButton(text="💬 Отзывы пользователей", callback_data="owner:feedback")],
         [InlineKeyboardButton(text="📜 Журнал действий", callback_data="owner:audit")],
+        [InlineKeyboardButton(text="🖥 Техническое состояние", callback_data="owner:health")],
     ])
+
+
+def _read_cpu_counters() -> tuple[int, int] | None:
+    try:
+        with open("/proc/stat", "r", encoding="utf-8") as file:
+            values = [int(value) for value in file.readline().split()[1:]]
+        if len(values) < 4:
+            return None
+        return sum(values), values[3] + (values[4] if len(values) > 4 else 0)
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _read_memory_info() -> tuple[float | None, float | None, float | None]:
+    """Return process RSS, container/system used memory and total memory in MiB."""
+    process_rss = None
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8") as file:
+            for line in file:
+                if line.startswith("VmRSS:"):
+                    process_rss = int(line.split()[1]) / 1024
+                    break
+    except (OSError, ValueError, IndexError):
+        pass
+
+    used = total = None
+    try:
+        with open("/sys/fs/cgroup/memory.current", "r", encoding="utf-8") as file:
+            current = int(file.read().strip())
+        with open("/sys/fs/cgroup/memory.max", "r", encoding="utf-8") as file:
+            limit_text = file.read().strip()
+        if limit_text != "max":
+            limit = int(limit_text)
+            if limit > 0:
+                used, total = current / 1048576, limit / 1048576
+    except (OSError, ValueError):
+        pass
+
+    if total is None:
+        try:
+            values = {}
+            with open("/proc/meminfo", "r", encoding="utf-8") as file:
+                for line in file:
+                    key, value = line.split(":", 1)
+                    values[key] = int(value.strip().split()[0]) / 1024
+            total = values.get("MemTotal")
+            available = values.get("MemAvailable")
+            if total is not None and available is not None:
+                used = total - available
+        except (OSError, ValueError, IndexError):
+            pass
+    return process_rss, used, total
+
+
+async def _technical_health_text(bot) -> str:
+    lines = ["🖥 <b>Техническое состояние KENT MOBILE</b>", ""]
+    warnings = []
+
+    # CPU load is sampled briefly so the value reflects current host activity.
+    cpu_before = _read_cpu_counters()
+    await asyncio.sleep(0.2)
+    cpu_after = _read_cpu_counters()
+    cpu_percent = None
+    if cpu_before and cpu_after:
+        total_delta = cpu_after[0] - cpu_before[0]
+        idle_delta = cpu_after[1] - cpu_before[1]
+        if total_delta > 0:
+            cpu_percent = max(0.0, min(100.0, (1 - idle_delta / total_delta) * 100))
+
+    if cpu_percent is None:
+        lines.append("⚙️ CPU: <i>метрика недоступна</i>")
+    else:
+        cpu_icon = "🟢" if cpu_percent < 70 else "🟡" if cpu_percent < 90 else "🔴"
+        lines.append(f"{cpu_icon} CPU хоста: <b>{cpu_percent:.1f}%</b>")
+
+    try:
+        load_1, load_5, load_15 = os.getloadavg()
+        cores = os.cpu_count() or 1
+        lines.append(
+            f"📈 Средняя нагрузка: <b>{load_1:.2f} / {load_5:.2f} / {load_15:.2f}</b> "
+            f"(1 / 5 / 15 мин., ядер: {cores})"
+        )
+    except (OSError, AttributeError):
+        pass
+
+    process_rss, memory_used, memory_total = _read_memory_info()
+    if process_rss is not None:
+        lines.append(f"🧠 Память процесса бота: <b>{process_rss:.1f} MiB</b>")
+    if memory_used is not None and memory_total:
+        memory_percent = memory_used / memory_total * 100
+        memory_icon = "🟢" if memory_percent < 80 else "🟡" if memory_percent < 90 else "🔴"
+        lines.append(
+            f"{memory_icon} Память окружения: <b>{memory_used:.0f} / {memory_total:.0f} MiB</b> "
+            f"({memory_percent:.1f}%)"
+        )
+
+    uptime_seconds = max(0, int(time.monotonic() - _PROCESS_STARTED_AT))
+    days, remainder = divmod(uptime_seconds, 86400)
+    hours, remainder = divmod(remainder, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    uptime = (f"{days} дн. " if days else "") + f"{hours:02}:{minutes:02}:{seconds:02}"
+    lines.extend(["", f"⏱ Время работы процесса: <b>{uptime}</b>"])
+
+    try:
+        disk = shutil.disk_usage("/")
+        disk_percent = disk.used / disk.total * 100 if disk.total else 0
+        disk_icon = "🟢" if disk_percent < 80 else "🟡" if disk_percent < 90 else "🔴"
+        lines.append(
+            f"{disk_icon} Диск: <b>{disk.free / (1024 ** 3):.2f} GiB свободно</b> "
+            f"из {disk.total / (1024 ** 3):.2f} GiB"
+        )
+    except OSError:
+        lines.append("💽 Диск: <i>метрика недоступна</i>")
+
+    lines.extend(["", "🗄 <b>База данных PostgreSQL</b>"])
+    try:
+        started = time.perf_counter()
+        db_result = await get_pool().fetchval("SELECT 1")
+        db_ms = (time.perf_counter() - started) * 1000
+        pool = get_pool()
+        pool_size = pool.get_size()
+        pool_idle = pool.get_idle_size()
+        db_icon = "🟢" if db_result == 1 and db_ms < 500 else "🟡"
+        lines.append(f"{db_icon} Подключение: <b>работает</b> · ответ <b>{db_ms:.0f} мс</b>")
+        lines.append(f"🔌 Пул соединений: <b>{pool_size - pool_idle} занято / {pool_size} всего</b>")
+        if db_ms >= 1000:
+            warnings.append("База данных отвечает медленно.")
+    except Exception as exc:
+        lines.append(f"🔴 Подключение: <b>ошибка</b> · {html.escape(str(exc)[:120])}")
+        warnings.append("Нет стабильного подключения к PostgreSQL.")
+
+    lines.extend(["", "🤖 <b>Telegram Bot API / Webhook</b>"])
+    try:
+        started = time.perf_counter()
+        await bot.get_me()
+        api_ms = (time.perf_counter() - started) * 1000
+        api_icon = "🟢" if api_ms < 1000 else "🟡"
+        lines.append(f"{api_icon} Bot API: <b>доступен</b> · ответ <b>{api_ms:.0f} мс</b>")
+        if api_ms >= 2000:
+            warnings.append("Telegram Bot API отвечает медленно.")
+    except Exception as exc:
+        lines.append(f"🔴 Bot API: <b>ошибка</b> · {html.escape(str(exc)[:120])}")
+        warnings.append("Не удалось связаться с Telegram Bot API.")
+
+    try:
+        webhook = await bot.get_webhook_info()
+        if webhook.url:
+            lines.append("🟢 Webhook: <b>установлен</b>")
+        else:
+            lines.append("🟡 Webhook: <b>не установлен</b>")
+            warnings.append("Webhook не установлен.")
+        lines.append(f"📨 Ожидают обработки: <b>{webhook.pending_update_count}</b>")
+        if webhook.last_error_message:
+            error_date = webhook.last_error_date.strftime("%d.%m.%Y %H:%M") if webhook.last_error_date else "время неизвестно"
+            lines.append(
+                f"⚠️ Последняя ошибка ({error_date}): "
+                f"<code>{html.escape(webhook.last_error_message[:180])}</code>"
+            )
+            warnings.append("Telegram сообщает о последней ошибке доставки webhook.")
+    except Exception as exc:
+        lines.append(f"⚠️ Webhook: не удалось получить сведения ({html.escape(str(exc)[:100])})")
+
+    lines.extend(["", "📋 <b>Итог</b>"])
+    if warnings:
+        lines.append("🟡 Требует внимания:")
+        lines.extend(f"• {html.escape(item)}" for item in warnings)
+    else:
+        lines.append("🟢 Критичных проблем по доступным проверкам не обнаружено.")
+
+    lines.extend(["", "<i>Показатели обновляются при каждом нажатии кнопки. CPU — снимок хоста, не отдельная метрика тарифа Render.</i>"])
+    return "\n".join(lines)
 
 
 async def _is_owner(user_id: int) -> bool:
@@ -875,6 +1052,28 @@ async def owner_feedback(callback: CallbackQuery) -> None:
             "\n\n".join(lines),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="🔄 Обновить", callback_data="owner:feedback")],
+                [InlineKeyboardButton(text="⬅️ Панель владельца", callback_data="owner:panel")],
+            ]),
+        )
+
+
+@router.callback_query(F.data == "owner:health")
+async def owner_technical_health(callback: CallbackQuery) -> None:
+    await callback.answer()
+    if not await _is_owner(callback.from_user.id):
+        if callback.message:
+            await _edit_callback_message(callback, "⛔ Нет доступа.")
+        return
+    try:
+        text = await _technical_health_text(callback.bot)
+    except Exception as exc:
+        text = "🔴 Не удалось собрать технические показатели.\n" + html.escape(str(exc)[:180])
+    if callback.message:
+        await _edit_callback_message(
+            callback,
+            text,
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🔄 Обновить показатели", callback_data="owner:health")],
                 [InlineKeyboardButton(text="⬅️ Панель владельца", callback_data="owner:panel")],
             ]),
         )
