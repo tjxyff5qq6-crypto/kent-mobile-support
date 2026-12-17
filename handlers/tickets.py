@@ -22,6 +22,7 @@ class TicketForm(StatesGroup):
     waiting_for_nick = State()
     waiting_for_subject = State()
     waiting_for_description = State()
+    waiting_for_attachments = State()
     waiting_for_confirmation = State()
 
 
@@ -161,8 +162,7 @@ async def receive_subject(message: Message, state: FSMContext) -> None:
     await state.update_data(subject=subject)
     await state.set_state(TicketForm.waiting_for_description)
     await message.answer(
-        "Опишите ситуацию подробно (от 20 до 4000 символов). "
-        "Пока принимается текст; добавление файлов подключим следующим этапом.",
+        "Опишите ситуацию подробно (от 20 до 4000 символов).",
         reply_markup=_cancel_keyboard(),
     )
 
@@ -173,18 +173,65 @@ async def receive_description(message: Message, state: FSMContext) -> None:
     if not 20 <= len(description) <= 4000:
         await message.answer("Описание должно содержать от 20 до 4000 символов. Попробуйте ещё раз.")
         return
-    await state.update_data(description=description)
-    await state.set_state(TicketForm.waiting_for_confirmation)
-    data = await state.get_data()
+    await state.update_data(description=description, attachments=[])
+    await state.set_state(TicketForm.waiting_for_attachments)
     await message.answer(
-        "🔎 <b>Проверьте обращение</b>\n\n"
-        f"Категория: <b>{html.escape(data['category'])}</b>\n"
-        f"Игровой ник: <b>{html.escape(data['game_nick'])}</b>\n"
-        f"Тема: <b>{html.escape(data['subject'])}</b>\n\n"
-        f"Описание:\n{html.escape(description)}",
-        reply_markup=_confirm_keyboard(),
+        "📎 Теперь можно прикрепить до 3 фотографий или документов (каждый документ до 10 МБ). "
+        "Отправляйте файлы по одному. Когда закончите, нажмите «Готово»."
+        "\nЕсли вложения не нужны, тоже нажмите «Готово».",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="Готово", callback_data="ticket:attachments_done")],
+            [InlineKeyboardButton(text="✖️ Отменить", callback_data="ticket:cancel")],
+        ]),
     )
 
+
+@router.message(TicketForm.waiting_for_attachments)
+async def receive_ticket_attachment(message: Message, state: FSMContext) -> None:
+    file_id, file_type = _message_attachment(message)
+    if not file_id:
+        await message.answer("Отправьте фотографию или документ либо нажмите «Готово».")
+        return
+    if message.document and message.document.file_size and message.document.file_size > 10 * 1024 * 1024:
+        await message.answer("Документ больше 10 МБ. Отправьте файл меньшего размера.")
+        return
+    data = await state.get_data()
+    attachments = list(data.get("attachments", []))
+    if len(attachments) >= 3:
+        await message.answer("Можно прикрепить не более 3 файлов. Нажмите «Готово», чтобы продолжить.")
+        return
+    attachments.append({"file_id": file_id, "file_type": file_type})
+    await state.update_data(attachments=attachments)
+    await message.answer(
+        f"✅ Вложение добавлено ({len(attachments)}/3). Отправьте ещё файл или нажмите «Готово».",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="Готово", callback_data="ticket:attachments_done")],
+            [InlineKeyboardButton(text="✖️ Отменить", callback_data="ticket:cancel")],
+        ]),
+    )
+
+
+@router.callback_query(F.data == "ticket:attachments_done")
+async def finish_ticket_attachments(callback: CallbackQuery, state: FSMContext) -> None:
+    data = await state.get_data()
+    required = ("category", "game_nick", "subject", "description")
+    if not all(data.get(key) for key in required):
+        await callback.answer("Черновик не найден. Начните обращение заново.", show_alert=True)
+        await state.clear()
+        return
+    await callback.answer()
+    await state.set_state(TicketForm.waiting_for_confirmation)
+    count = len(data.get("attachments", []))
+    if callback.message:
+        await callback.message.answer(
+            "🔎 <b>Проверьте обращение</b>\n\n"
+            f"Категория: <b>{html.escape(data['category'])}</b>\n"
+            f"Игровой ник: <b>{html.escape(data['game_nick'])}</b>\n"
+            f"Тема: <b>{html.escape(data['subject'])}</b>\n\n"
+            f"Описание:\n{html.escape(data['description'])}\n\n"
+            f"Вложений: <b>{count}</b>",
+            reply_markup=_confirm_keyboard(),
+        )
 
 @router.callback_query(F.data == "ticket:submit")
 async def submit_ticket(callback: CallbackQuery, state: FSMContext) -> None:
@@ -271,6 +318,13 @@ async def submit_ticket(callback: CallbackQuery, state: FSMContext) -> None:
                        VALUES ($1, $2, 'user', $3)""",
                     ticket_id, user_id, data["description"],
                 )
+                for attachment in data.get("attachments", []):
+                    await conn.execute(
+                        """INSERT INTO ticket_messages
+                           (ticket_id, sender_id, sender_role, telegram_file_id, file_type)
+                           VALUES ($1, $2, 'user', $3, $4)""",
+                        ticket_id, user_id, attachment["file_id"], attachment["file_type"],
+                    )
 
         staff_notified = False
         settings = load_settings()
@@ -294,6 +348,22 @@ async def submit_ticket(callback: CallbackQuery, state: FSMContext) -> None:
                     "UPDATE tickets SET staff_chat_id = $1, staff_message_id = $2 WHERE id = $3",
                     sent.chat.id, sent.message_id, ticket_id,
                 )
+                for attachment in data.get("attachments", []):
+                    try:
+                        if attachment["file_type"] == "photo":
+                            await callback.bot.send_photo(
+                                settings.staff_channel_id, attachment["file_id"],
+                                caption=f"📎 Вложение к обращению #{ticket_id}",
+                                reply_to_message_id=sent.message_id,
+                            )
+                        else:
+                            await callback.bot.send_document(
+                                settings.staff_channel_id, attachment["file_id"],
+                                caption=f"📎 Вложение к обращению #{ticket_id}",
+                                reply_to_message_id=sent.message_id,
+                            )
+                    except Exception:
+                        logger.exception("Could not forward attachment for ticket #%s", ticket_id)
                 staff_notified = True
             except Exception:
                 logger.exception("Ticket #%s was saved but staff-channel notification failed", ticket_id)
@@ -327,6 +397,7 @@ async def cancel_ticket(callback: CallbackQuery, state: FSMContext) -> None:
         TicketForm.waiting_for_nick,
         TicketForm.waiting_for_subject,
         TicketForm.waiting_for_description,
+        TicketForm.waiting_for_attachments,
         TicketForm.waiting_for_confirmation,
     ),
     Command("cancel"),
