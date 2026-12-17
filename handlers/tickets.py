@@ -282,7 +282,6 @@ async def submit_ticket(callback: CallbackQuery, state: FSMContext) -> None:
     try:
         async with pool.acquire() as conn:
             async with conn.transaction():
-                # Serialize submissions by the same user so limits cannot be bypassed by double taps.
                 await conn.execute("SELECT pg_advisory_xact_lock($1)", user_id)
 
                 intake_paused = await conn.fetchval(
@@ -351,64 +350,72 @@ async def submit_ticket(callback: CallbackQuery, state: FSMContext) -> None:
                        VALUES ($1, $2, 'user', $3)""",
                     ticket_id, user_id, data["description"],
                 )
-                attachments = data.get("attachments", [])
-                for file_type in ("photo", "document"):
-                    group = [item for item in attachments if item["file_type"] == file_type]
-                    if not group:
-                        continue
-                    try:
-                        caption = f"📎 Вложения к обращению #{ticket_id}"
-                        if len(group) == 1:
-                            if file_type == "photo":
-                                await callback.bot.send_photo(
-                                    settings.staff_channel_id, group[0]["file_id"],
-                                    caption=caption,
-                                )
-                            else:
-                                await callback.bot.send_document(
-                                    settings.staff_channel_id, group[0]["file_id"],
-                                    caption=caption,
-                                )
-                        elif file_type == "photo":
-                            media = [
-                                InputMediaPhoto(
-                                    media=item["file_id"],
-                                    caption=caption if index == 0 else None,
-                                )
-                                for index, item in enumerate(group)
-                            ]
-                            await callback.bot.send_media_group(
-                                settings.staff_channel_id, media=media,
-                            )
+
+        settings = load_settings()
+        staff_notified = False
+        attachments_forwarded = True
+        staff_message = None
+        try:
+            nick = html.escape(data["game_nick"])
+            card_text = (
+                f"📨 <b>Новое обращение #{ticket_id}</b>\\n\\n"
+                f"Категория: <b>{html.escape(data['category'])}</b>\\n"
+                f"Пользователь: <code>{user_id}</code>\\n"
+                f"Игровой ник: <b>{nick}</b>\\n"
+                f"Тема: <b>{html.escape(data['subject'])}</b>\\n\\n"
+                f"{html.escape(data['description'])}\\n\\n"
+                "Статус: <b>Новое</b>\\nОтветственный: не назначен"
+            )
+            staff_message = await callback.bot.send_message(
+                settings.staff_channel_id,
+                card_text,
+                reply_markup=_ticket_keyboard(ticket_id, "new", None),
+            )
+            await pool.execute(
+                "UPDATE tickets SET staff_chat_id = $1, staff_message_id = $2 WHERE id = $3",
+                settings.staff_channel_id, staff_message.message_id, ticket_id,
+            )
+            staff_notified = True
+        except Exception:
+            logger.exception("Could not send staff card for ticket #%s", ticket_id)
+
+        attachments = data.get("attachments", [])
+        if attachments:
+            for file_type in ("photo", "document"):
+                group = [item for item in attachments if item["file_type"] == file_type]
+                if not group:
+                    continue
+                try:
+                    caption = f"📎 Вложения к обращению #{ticket_id}"
+                    if len(group) == 1:
+                        if file_type == "photo":
+                            await callback.bot.send_photo(settings.staff_channel_id, group[0]["file_id"], caption=caption)
                         else:
-                            media = [
-                                InputMediaDocument(
-                                    media=item["file_id"],
-                                    caption=caption if index == 0 else None,
-                                )
-                                for index, item in enumerate(group)
-                            ]
-                            await callback.bot.send_media_group(
-                                settings.staff_channel_id, media=media,
-                            )
-                    except Exception:
-                        attachments_forwarded = False
-                        logger.exception(
-                            "Could not forward %s attachments for ticket #%s",
-                            file_type, ticket_id,
-                        )
-                staff_notified = True
-            except Exception:
-                logger.exception("Ticket #%s was saved but staff-channel notification failed", ticket_id)
+                            await callback.bot.send_document(settings.staff_channel_id, group[0]["file_id"], caption=caption)
+                    elif file_type == "photo":
+                        media = [
+                            InputMediaPhoto(media=item["file_id"], caption=caption if index == 0 else None)
+                            for index, item in enumerate(group)
+                        ]
+                        await callback.bot.send_media_group(settings.staff_channel_id, media=media)
+                    else:
+                        media = [
+                            InputMediaDocument(media=item["file_id"], caption=caption if index == 0 else None)
+                            for index, item in enumerate(group)
+                        ]
+                        await callback.bot.send_media_group(settings.staff_channel_id, media=media)
+                except Exception:
+                    attachments_forwarded = False
+                    logger.exception("Could not forward %s attachments for ticket #%s", file_type, ticket_id)
 
         await state.clear()
         if callback.message:
             notice = f"✅ Обращение <b>#{ticket_id}</b> сохранено."
-            notice += "\nСотрудники уведомлены." if staff_notified else (
-                "\n⚠️ Обращение сохранено, но уведомление в служебный канал пока не настроено."
+            notice += "\\nСотрудники уведомлены." if staff_notified else (
+                "\\n⚠️ Обращение сохранено, но уведомление в служебный канал не доставлено."
             )
-            if staff_notified and data.get("attachments") and not attachments_forwarded:
-                notice += "\n⚠️ Не все вложения удалось переслать сотрудникам."
+            if staff_notified and attachments and not attachments_forwarded:
+                notice += "\\n⚠️ Не все вложения удалось переслать сотрудникам."
             await callback.message.answer(notice)
     except ValueError as exc:
         if callback.message:
