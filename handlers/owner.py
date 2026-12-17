@@ -426,6 +426,17 @@ async def owner_remove_staff(message: Message) -> None:
         await message.answer("Нельзя удалить владельца, заданного через OWNER_IDS.")
         return
     pool = get_pool()
+    active_count = await pool.fetchval(
+        """SELECT COUNT(*) FROM tickets
+           WHERE assigned_to = $1 AND status IN ('new', 'in_progress', 'waiting')""",
+        user_id,
+    )
+    if active_count:
+        await message.answer(
+            f"Нельзя удалить сотрудника: за ним закреплено активных обращений — <b>{active_count}</b>. "
+            "Сначала завершите их или переназначьте."
+        )
+        return
     removed = await pool.fetchval(
         "DELETE FROM staff WHERE telegram_id = $1 RETURNING telegram_id",
         user_id,
