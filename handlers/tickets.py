@@ -686,6 +686,21 @@ async def my_ticket_view(callback: CallbackQuery) -> None:
         ticket_id,
     )
     messages = list(reversed(messages))
+    status_rows = await pool.fetch(
+        """SELECT old_status, new_status, changed_by, created_at
+           FROM ticket_status_history
+           WHERE ticket_id = $1
+           ORDER BY created_at DESC LIMIT 10""",
+        ticket_id,
+    )
+    status_lines = []
+    for item in reversed(status_rows):
+        old_label = USER_STATUS_LABELS.get(item["old_status"], item["old_status"] or "Создано")
+        new_label = USER_STATUS_LABELS.get(item["new_status"], item["new_status"])
+        actor = "Вы" if item["changed_by"] == callback.from_user.id else "Поддержка"
+        stamp = item["created_at"].strftime("%d.%m %H:%M")
+        status_lines.append(f"• {stamp} · {old_label} → {new_label} · {actor}")
+    status_history_text = "\n".join(status_lines) or "Пока нет записей."
     status = USER_STATUS_LABELS.get(ticket["status"], ticket["status"])
     text = (
         f"📨 <b>Обращение #{ticket['id']}</b>\n\n"
@@ -693,6 +708,8 @@ async def my_ticket_view(callback: CallbackQuery) -> None:
         f"Тема: <b>{html.escape(ticket['subject'])}</b>\n"
         f"Статус: <b>{html.escape(status)}</b>\n"
         f"Создано: {ticket['created_at'].strftime('%d.%m.%Y %H:%M')}\n\n"
+        "<b>История статусов:</b>\n"
+        f"{status_history_text}\n\n"
         "<b>Переписка:</b>\n"
     )
     if messages:

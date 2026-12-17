@@ -12,7 +12,7 @@ from aiogram.types import (
 
 from config import load_settings
 from database.connection import get_pool
-from handlers.staff import _refresh_card
+from handlers.staff import _refresh_card, notify_ticket_assignment
 
 router = Router()
 
@@ -523,7 +523,7 @@ async def owner_reassign_ticket(message: Message) -> None:
     async with pool.acquire() as conn:
         async with conn.transaction():
             ticket = await conn.fetchrow(
-                "SELECT status, assigned_to FROM tickets WHERE id = $1 FOR UPDATE",
+                "SELECT status, assigned_to, user_id FROM tickets WHERE id = $1 FOR UPDATE",
                 ticket_id,
             )
             if ticket is None:
@@ -563,6 +563,7 @@ async def owner_reassign_ticket(message: Message) -> None:
         await _refresh_card(message.bot, ticket_id)
     except Exception:
         pass
+    await notify_ticket_assignment(message.bot, ticket_id, ticket["user_id"], staff_id)
     try:
         await message.bot.send_message(
             staff_id,

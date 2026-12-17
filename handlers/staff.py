@@ -65,6 +65,29 @@ async def _is_staff(user_id: int) -> bool:
     return await _staff_role(user_id) in ("owner", "admin", "specialist")
 
 
+async def notify_ticket_assignment(bot, ticket_id: int, user_id: int, staff_id: int) -> None:
+    """Notify the ticket author when a staff member takes or receives a ticket."""
+    staff = await get_pool().fetchrow(
+        "SELECT first_name, username FROM users WHERE telegram_id = $1",
+        staff_id,
+    )
+    name = (staff["first_name"] if staff else None) or (
+        f"@{staff['username']}" if staff and staff["username"] else None
+    )
+    assignee = html.escape(name or "сотрудник поддержки")
+    try:
+        await bot.send_message(
+            user_id,
+            f"👤 Обращение <b>#{ticket_id}</b> назначено: <b>{assignee}</b>.\n"
+            "Сотрудник поддержки скоро рассмотрит ваше обращение.",
+        )
+    except Exception:
+        logger.exception(
+            "Could not notify user %s about assignment of ticket #%s",
+            user_id, ticket_id,
+        )
+
+
 def _ticket_keyboard(ticket_id: int, status: str, assigned_to: int | None) -> InlineKeyboardMarkup:
     rows = []
     if status == "new" and assigned_to is None:
@@ -181,6 +204,9 @@ async def staff_ticket_action(callback: CallbackQuery, state: FSMContext) -> Non
                 await _staff_notice(callback, "Обращение уже взято другим сотрудником или больше не новое.", show_alert=True)
             return
         await _refresh_card(callback.bot, ticket_id)
+        await notify_ticket_assignment(
+            callback.bot, ticket_id, row["user_id"], callback.from_user.id
+        )
         await _staff_notice(callback, "Обращение назначено вам.")
         return
 
