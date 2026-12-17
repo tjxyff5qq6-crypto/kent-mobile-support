@@ -11,6 +11,7 @@ from aiogram.types import (
 
 from config import load_settings
 from database.connection import get_pool
+from handlers.staff import _refresh_card
 
 router = Router()
 
@@ -121,7 +122,8 @@ async def owner_panel(message: Message) -> None:
         "Блокировка: <code>/block ID причина</code>\n"
         "Разблокировка: <code>/unblock ID</code>\n"
         "Добавить сотрудника: <code>/staff_add ID specialist</code> или <code>/staff_add ID admin</code>\n"
-        "Удалить сотрудника: <code>/staff_remove ID</code>",
+        "Удалить сотрудника: <code>/staff_remove ID</code>\\n"
+        "Переназначить обращение: <code>/reassign TICKET_ID STAFF_ID</code>",
         reply_markup=_owner_keyboard(),
     )
 
@@ -450,3 +452,62 @@ async def owner_remove_staff(message: Message) -> None:
         message.from_user.id, user_id,
     )
     await message.answer(f"✅ Сотрудник <code>{user_id}</code> удалён из списка.")
+
+
+@router.message(Command("reassign"))
+async def owner_reassign_ticket(message: Message) -> None:
+    if not await _is_owner(message.from_user.id):
+        await message.answer("⛔ Эта команда доступна только владельцу.")
+        return
+    parts = (message.text or "").split()
+    if len(parts) != 3 or not parts[1].isdigit() or not parts[2].isdigit():
+        await message.answer("Формат: <code>/reassign TICKET_ID STAFF_ID</code>")
+        return
+    ticket_id = int(parts[1])
+    staff_id = int(parts[2])
+    pool = get_pool()
+    is_staff = staff_id in load_settings().owner_ids or await pool.fetchval(
+        "SELECT telegram_id FROM staff WHERE telegram_id = $1",
+        staff_id,
+    ) is not None
+    if not is_staff:
+        await message.answer("Новый ответственный не найден в списке сотрудников.")
+        return
+
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            ticket = await conn.fetchrow(
+                "SELECT status, assigned_to FROM tickets WHERE id = $1 FOR UPDATE",
+                ticket_id,
+            )
+            if ticket is None:
+                await message.answer("Обращение не найдено.")
+                return
+            if ticket["status"] not in ("new", "in_progress", "waiting"):
+                await message.answer("Переназначать можно только активные обращения.")
+                return
+            old_assignee = ticket["assigned_to"]
+            await conn.execute(
+                """UPDATE tickets
+                   SET assigned_to = $1, status = 'in_progress', updated_at = NOW()
+                   WHERE id = $2""",
+                staff_id, ticket_id,
+            )
+            await conn.execute(
+                """INSERT INTO audit_logs (actor_id, action, ticket_id, details)
+                   VALUES ($1, 'ticket_reassigned', $2,
+                           jsonb_build_object('old_assignee', $3::bigint, 'new_assignee', $4::bigint))""",
+                message.from_user.id, ticket_id, old_assignee, staff_id,
+            )
+
+    await _refresh_card(message.bot, ticket_id)
+    try:
+        await message.bot.send_message(
+            staff_id,
+            f"📨 Вам назначено обращение <b>#{ticket_id}</b>. Откройте STAFF-канал для просмотра карточки.",
+        )
+    except Exception:
+        pass
+    await message.answer(
+        f"✅ Обращение <b>#{ticket_id}</b> переназначено сотруднику <code>{staff_id}</code>."
+    )
