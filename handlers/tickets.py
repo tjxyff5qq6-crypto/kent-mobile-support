@@ -351,6 +351,19 @@ async def submit_ticket(callback: CallbackQuery, state: FSMContext) -> None:
                     ticket_id, user_id, data["description"],
                 )
 
+                # Keep every initial attachment in the conversation history.
+                for attachment in data.get("attachments", []):
+                    await conn.execute(
+                        """INSERT INTO ticket_messages
+                           (ticket_id, sender_id, sender_role, body, telegram_file_id, file_type)
+                           VALUES ($1, $2, 'user', $3, $4, $5)""",
+                        ticket_id,
+                        user_id,
+                        "Вложение к обращению",
+                        attachment["file_id"],
+                        attachment["file_type"],
+                    )
+
         settings = load_settings()
         staff_notified = False
         attachments_forwarded = True
