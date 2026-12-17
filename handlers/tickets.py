@@ -195,8 +195,8 @@ async def receive_nick(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
     subject_hint = CATEGORY_GUIDANCE.get(data.get("category_key"), {}).get("subject", "")
     await message.answer(
-        f"Ник сохранён: <b>{html.escape(nick)}</b>\\n\\n"
-        + (f"{subject_hint}\\n" if subject_hint else "")
+        f"Ник сохранён: <b>{html.escape(nick)}</b>\n\n"
+        + (f"{subject_hint}\n" if subject_hint else "")
         + "Введите тему обращения (от 5 до 100 символов).",
         reply_markup=_cancel_keyboard(),
     )
@@ -213,7 +213,7 @@ async def receive_subject(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
     guidance = CATEGORY_GUIDANCE.get(data.get("category_key"), {})
     await message.answer(
-        f"{guidance.get('description', 'Опишите ситуацию подробно.')}\\n\\n"
+        f"{guidance.get('description', 'Опишите ситуацию подробно.')}\n\n"
         "Подробное описание (от 20 до 4000 символов):",
         reply_markup=_cancel_keyboard(),
     )
