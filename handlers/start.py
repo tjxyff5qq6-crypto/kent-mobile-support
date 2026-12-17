@@ -66,6 +66,7 @@ async def profile_handler(callback: CallbackQuery) -> None:
         row = await conn.fetchrow(
             """SELECT u.telegram_id, u.username, u.first_name, u.game_nick, u.created_at,
                       COUNT(t.id) AS total_tickets,
+                      COUNT(t.id) FILTER (WHERE t.status IN ('new', 'in_progress', 'waiting')) AS active_tickets,
                       COUNT(t.id) FILTER (WHERE t.status IN ('resolved', 'closed')) AS completed_tickets
                FROM users u LEFT JOIN tickets t ON t.user_id = u.telegram_id
                WHERE u.telegram_id = $1
@@ -96,7 +97,9 @@ async def profile_handler(callback: CallbackQuery) -> None:
         f"Игровой ник: {html.escape(game_nick)}\n"
         f"Дата регистрации: {created}\n\n"
         f"Всего обращений: {row['total_tickets']}\n"
-        f"Решённых обращений: {row['completed_tickets']}",
+        f"Активных обращений: {row['active_tickets']}\n"
+        f"Решённых обращений: {row['completed_tickets']}\n\n"
+        "Управлять обращениями и читать ответы можно в разделе «Мои обращения».",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="✏️ Изменить игровой ник", callback_data="profile:edit_nick")],
             [InlineKeyboardButton(text="⬅️ Главное меню", callback_data="main_menu")],
@@ -110,10 +113,17 @@ async def information_handler(callback: CallbackQuery) -> None:
     await _edit_callback_message(
         callback,
         "ℹ️ <b>Информация KENT MOBILE</b>\n\n"
-        "<b>О проекте</b>\nАвтоматизированная система поддержки KENT MOBILE.\n\n"
-        "<b>Правила обращений</b>\nУкажите игровой ник, тему и подробное описание. "
-        "Перед отправкой проверьте данные. Не отправляйте пароли и коды подтверждения.\n\n"
-        "<b>FAQ</b>\nСтатус и ответы по обращению будут доступны в разделе «Мои обращения».",
+        "<b>О проекте</b>\nKENT MOBILE — автоматизированная система приёма и обработки обращений игроков. "
+        "Сообщения сохраняются в истории, а сотрудники отвечают через служебную систему.\n\n"
+        "<b>Как обратиться в поддержку</b>\n"
+        "1. Выберите подходящую категорию.\n"
+        "2. Укажите игровой ник, тему и подробное описание.\n"
+        "3. При необходимости приложите до 3 фотографий или документов.\n"
+        "4. Проверьте данные и отправьте обращение.\n\n"
+        "<b>Как узнать статус?</b>\nОткройте «Мои обращения», выберите нужное обращение — там доступна переписка и текущий статус.\n\n"
+        "<b>Можно ли дополнить обращение?</b>\nДа, пока оно открыто, используйте кнопку «Написать сообщение».\n\n"
+        "<b>Какие данные нельзя отправлять?</b>\nНе отправляйте пароли, коды подтверждения и другие секреты. "
+        "Для разбора проблемы достаточно описания ситуации и безопасных подтверждающих материалов.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="⬅️ Главное меню", callback_data="main_menu")],
         ]),
