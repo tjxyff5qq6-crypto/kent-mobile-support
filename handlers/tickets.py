@@ -868,7 +868,7 @@ async def _process_ticket_reply(messages: list[Message], state: FSMContext) -> N
         if _message_attachment(item)[0]
     ]
     if not body and not attachments:
-        await message.answer("Отправьте текст, фото или документ.")
+        await message.answer("Отправьте текст, фото, видео или документ.")
         return
     if len(body) > 4000:
         await message.answer("Текст сообщения не должен превышать 4000 символов.")
@@ -900,6 +900,15 @@ async def _process_ticket_reply(messages: list[Message], state: FSMContext) -> N
                 await state.clear()
                 await message.answer("Обращение закрыто или не найдено. Сообщение не отправлено.")
                 return
+
+            recent_messages = await conn.fetchval(
+                "SELECT COUNT(*) FROM ticket_messages WHERE sender_id = $1 AND sender_role = 'user' AND created_at > NOW() - INTERVAL '1 minute'",
+                message.from_user.id,
+            )
+            if recent_messages >= 10:
+                await message.answer("⏳ Вы отправляете сообщения слишком часто. Подождите минуту и попробуйте снова.")
+                return
+
             if attachments:
                 for index, (item, file_id, file_type) in enumerate(attachments):
                     await conn.execute(
