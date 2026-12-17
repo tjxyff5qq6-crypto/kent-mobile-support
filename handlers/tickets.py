@@ -650,7 +650,7 @@ async def rate_ticket(callback: CallbackQuery, state: FSMContext) -> None:
             await state.update_data(rating_ticket_id=ticket_id)
             await state.set_state(TicketRatingComment.waiting_for_comment)
             await callback.message.answer(
-                f"Спасибо! Ваша оценка обращения #{ticket_id}: {stars} ({rating}/5).\\n"
+                f"Спасибо! Ваша оценка обращения #{ticket_id}: {stars} ({rating}/5).\n"
                 "Если хотите, оставьте короткий комментарий (до 500 символов).",
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                     [InlineKeyboardButton(text="Пропустить", callback_data="ticket:rate_skip")]
