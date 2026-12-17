@@ -77,9 +77,19 @@ def _list_kb(filt: str,page: int,rows):
       InlineKeyboardButton(text="⬅️",callback_data=f"owner:tickets:{filt}:{max(0,page-1)}"),
       InlineKeyboardButton(text=f"Стр. {page+1}",callback_data="owner:noop"),
       InlineKeyboardButton(text="➡️",callback_data=f"owner:tickets:{filt}:{page+1}")])
-    buttons.append([InlineKeyboardButton(text="🔄 Обновить",callback_data=f"owner:tickets:{filt}:{page}"),
-      InlineKeyboardButton(text="🔎 Поиск",callback_data="owner:ticket_search_help")])
-    buttons.append([InlineKeyboardButton(text="⬅️ Панель владельца",callback_data="owner:panel")])
+    buttons.extend([
+      [InlineKeyboardButton(text="Все",callback_data="owner:tickets:all:0"),
+       InlineKeyboardButton(text="🆕 Новые",callback_data="owner:tickets:new:0")],
+      [InlineKeyboardButton(text="🛠 В работе",callback_data="owner:tickets:in_progress:0"),
+       InlineKeyboardButton(text="⏳ Ожидают",callback_data="owner:tickets:waiting:0")],
+      [InlineKeyboardButton(text="⚠️ >24 ч.",callback_data="owner:tickets:stale:0"),
+       InlineKeyboardButton(text="✅ Решённые",callback_data="owner:tickets:resolved:0")],
+      [InlineKeyboardButton(text="❌ Отклонённые",callback_data="owner:tickets:rejected:0"),
+       InlineKeyboardButton(text="🔒 Закрытые",callback_data="owner:tickets:closed:0")],
+      [InlineKeyboardButton(text="🔄 Обновить",callback_data=f"owner:tickets:{filt}:{page}"),
+       InlineKeyboardButton(text="🔎 Поиск",callback_data="owner:ticket_search_help")],
+      [InlineKeyboardButton(text="⬅️ Панель владельца",callback_data="owner:panel")]
+    ])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 async def _ticket_list(filt: str,page: int):
