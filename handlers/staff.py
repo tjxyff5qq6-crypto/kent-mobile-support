@@ -364,7 +364,7 @@ async def _process_staff_reply(messages: list[Message], state: FSMContext) -> No
         await message.answer("Отправка ответа отменена.")
         return
     if not body and not attachments:
-        await message.answer("Отправьте текст, фото или документ.")
+        await message.answer("Отправьте текст, фото, видео или документ.")
         return
     if len(body) > 4000:
         await message.answer("Текст ответа не должен превышать 4000 символов.")

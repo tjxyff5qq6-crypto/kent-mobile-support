@@ -1,5 +1,7 @@
 import unittest
+from types import SimpleNamespace
 
+from handlers.media_groups import send_attachments
 from handlers.text_format import format_html_links
 
 
@@ -25,6 +27,38 @@ class FormatHtmlLinksTests(unittest.TestCase):
         result = format_html_links("javascript:alert(1) www.example.com")
         self.assertNotIn("<a ", result)
         self.assertIn("javascript:alert(1)", result)
+
+
+class FakeBot:
+    def __init__(self):
+        self.calls = []
+    async def send_video(self, *args, **kwargs):
+        self.calls.append(("send_video", args, kwargs))
+        return SimpleNamespace(message_id=101)
+    async def send_media_group(self, *args, **kwargs):
+        self.calls.append(("send_media_group", args, kwargs))
+        return [SimpleNamespace(message_id=101), SimpleNamespace(message_id=102)]
+
+
+class VideoAttachmentTests(unittest.IsolatedAsyncioTestCase):
+    async def test_single_video_is_sent_as_video(self):
+        bot = FakeBot()
+        msg = SimpleNamespace(photo=None, video=SimpleNamespace(file_id="video-1"), document=None)
+        first_id, captioned = await send_attachments(bot, 123, [msg], "ticket caption")
+        self.assertEqual(first_id, 101)
+        self.assertTrue(captioned)
+        self.assertEqual(bot.calls[0][0], "send_video")
+
+    async def test_video_album_is_sent_as_media_group(self):
+        bot = FakeBot()
+        messages = [
+            SimpleNamespace(photo=None, video=SimpleNamespace(file_id="video-1"), document=None),
+            SimpleNamespace(photo=None, video=SimpleNamespace(file_id="video-2"), document=None),
+        ]
+        first_id, captioned = await send_attachments(bot, 123, messages, "ticket caption")
+        self.assertEqual(first_id, 101)
+        self.assertTrue(captioned)
+        self.assertEqual(bot.calls[0][0], "send_media_group")
 
 
 if __name__ == "__main__":

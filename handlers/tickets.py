@@ -833,7 +833,7 @@ async def my_ticket_begin_reply(callback: CallbackQuery, state: FSMContext) -> N
     if callback.message:
         await callback.message.answer(
             f"✉️ Отправьте сообщение по обращению <b>#{ticket_id}</b>.\n"
-            "Можно отправить текст, фото или документ (до 10 МБ).\n"
+            "Можно отправить текст, фото, видео (до 50 МБ) или документ (до 10 МБ).\n"
             "Не отправляйте пароли, коды подтверждения и другие секреты.\n"
             "Для отмены отправьте /cancel."
         )
