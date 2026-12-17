@@ -22,6 +22,7 @@ def _owner_keyboard() -> InlineKeyboardMarkup:
             callback_data="owner:staff_stats",
         )],
         [InlineKeyboardButton(text="🚫 Чёрный список", callback_data="owner:blacklist")],
+        [InlineKeyboardButton(text="⏸️ Переключить приём обращений", callback_data="owner:toggle_intake")],
     ])
 
 
@@ -297,3 +298,39 @@ async def owner_unblock_callback(callback: CallbackQuery) -> None:
     )
     if callback.message:
         await callback.message.answer(f"✅ Пользователь <code>{user_id}</code> разблокирован.")
+
+
+@router.callback_query(F.data == "owner:toggle_intake")
+async def owner_toggle_intake(callback: CallbackQuery) -> None:
+    await callback.answer()
+    if not await _is_owner(callback.from_user.id):
+        if callback.message:
+            await callback.message.answer("⛔ Нет доступа.")
+        return
+
+    pool = get_pool()
+    current = await pool.fetchval(
+        "SELECT value FROM app_settings WHERE key = 'intake_paused'"
+    )
+    paused = current != "true"
+    value = "true" if paused else "false"
+    await pool.execute(
+        """INSERT INTO app_settings (key, value, updated_by, updated_at)
+           VALUES ('intake_paused', $1, $2, NOW())
+           ON CONFLICT (key) DO UPDATE SET
+             value = EXCLUDED.value, updated_by = EXCLUDED.updated_by,
+             updated_at = NOW()""",
+        value, callback.from_user.id,
+    )
+    await pool.execute(
+        """INSERT INTO audit_logs (actor_id, action, details)
+           VALUES ($1, 'ticket_intake_toggled',
+                   jsonb_build_object('paused', $2::boolean))""",
+        callback.from_user.id, paused,
+    )
+    if callback.message:
+        await callback.message.answer(
+            "⏸️ Приём новых обращений приостановлен."
+            if paused else "✅ Приём новых обращений снова открыт.",
+            reply_markup=_owner_keyboard(),
+        )
