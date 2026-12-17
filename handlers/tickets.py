@@ -46,6 +46,22 @@ async def begin_ticket(callback: CallbackQuery, state: FSMContext) -> None:
         await callback.answer("Неизвестная категория", show_alert=True)
         return
 
+    pool = get_pool()
+    restriction = await pool.fetchrow(
+        """SELECT is_blacklisted, blocked_until, reason
+           FROM user_restrictions
+           WHERE user_id = $1
+             AND (is_blacklisted = TRUE OR blocked_until > NOW())""",
+        callback.from_user.id,
+    )
+    if restriction:
+        reason = restriction["reason"] or "обратитесь к администрации"
+        await callback.answer(
+            f"Создание обращений недоступно. Причина: {reason}",
+            show_alert=True,
+        )
+        return
+
     await callback.answer()
     await state.clear()
     await state.update_data(category_key=key, category=category)
@@ -179,6 +195,17 @@ async def submit_ticket(callback: CallbackQuery, state: FSMContext) -> None:
             async with conn.transaction():
                 # Serialize submissions by the same user so limits cannot be bypassed by double taps.
                 await conn.execute("SELECT pg_advisory_xact_lock($1)", user_id)
+
+                restriction = await conn.fetchrow(
+                    """SELECT is_blacklisted, blocked_until, reason
+                       FROM user_restrictions
+                       WHERE user_id = $1
+                         AND (is_blacklisted = TRUE OR blocked_until > NOW())""",
+                    user_id,
+                )
+                if restriction:
+                    reason = restriction["reason"] or "обратитесь к администрации"
+                    raise ValueError(f"Создание обращений недоступно. Причина: {reason}")
 
                 open_count = await conn.fetchval(
                     "SELECT COUNT(*) FROM tickets WHERE user_id = $1 AND status = ANY($2::text[])",
