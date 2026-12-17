@@ -17,6 +17,7 @@ from database.connection import get_pool
 from keyboards.main import CATEGORIES, main_menu
 from handlers.staff import _ticket_keyboard
 from handlers.media_groups import album_collector, send_attachments
+from handlers.text_format import format_html_links
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -241,31 +242,47 @@ async def receive_description(message: Message, state: FSMContext) -> None:
 
 @router.message(TicketForm.waiting_for_attachments)
 async def receive_ticket_attachment(message: Message, state: FSMContext) -> None:
-    file_id, file_type = _message_attachment(message)
-    if not file_id:
+    if message.media_group_id:
+        await album_collector.add(
+            message, lambda album: _process_ticket_attachments(album, state)
+        )
+        return
+    await _process_ticket_attachments([message], state)
+
+
+async def _process_ticket_attachments(messages: list[Message], state: FSMContext) -> None:
+    message = messages[0]
+    new_attachments = []
+    for item in messages:
+        file_id, file_type = _message_attachment(item)
+        if not file_id:
+            continue
+        if item.document and item.document.file_size and item.document.file_size > 10 * 1024 * 1024:
+            await message.answer("Документ больше 10 МБ. Отправьте файл меньшего размера.")
+            return
+        if item.video and item.video.file_size and item.video.file_size > 50 * 1024 * 1024:
+            await message.answer("Видео больше 50 МБ. Отправьте файл меньшего размера.")
+            return
+        new_attachments.append({"file_id": file_id, "file_type": file_type})
+
+    if not new_attachments:
         await message.answer("Отправьте фото, видео или документ либо нажмите «Готово».")
         return
-    if message.document and message.document.file_size and message.document.file_size > 10 * 1024 * 1024:
-        await message.answer("Документ больше 10 МБ. Отправьте файл меньшего размера.")
-        return
-    if message.video and message.video.file_size and message.video.file_size > 50 * 1024 * 1024:
-        await message.answer("Видео больше 50 МБ. Отправьте файл меньшего размера.")
-        return
 
-    # Telegram may deliver several photos almost simultaneously; serialize updates per user.
+    # Process every item in a Telegram album together, then update one confirmation message.
     lock = _attachment_locks.setdefault(message.from_user.id, asyncio.Lock())
     async with lock:
         data = await state.get_data()
         attachments = list(data.get("attachments", []))
-        if len(attachments) >= 3:
-            await message.answer("Можно прикрепить не более 3 файлов. Нажмите «Готово», чтобы продолжить.")
+        if len(attachments) + len(new_attachments) > 3:
+            await message.answer("Можно прикрепить не более 3 файлов. Удалите лишние и нажмите «Готово».")
             return
 
-        attachments.append({"file_id": file_id, "file_type": file_type})
+        attachments.extend(new_attachments)
         await state.update_data(attachments=attachments)
         confirmation_text = (
-            f"✅ Вложение добавлено ({len(attachments)}/3). "
-            "Отправьте ещё файл или нажмите «Готово»."
+            f"✅ Вложений добавлено: {len(attachments)}/3. "
+            "Отправьте ещё файлы или нажмите «Готово»."
         )
         keyboard = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="Готово", callback_data="ticket:attachments_done")],
@@ -309,7 +326,7 @@ async def finish_ticket_attachments(callback: CallbackQuery, state: FSMContext) 
             f"Категория: <b>{html.escape(data['category'])}</b>\n"
             f"Игровой ник: <b>{html.escape(data['game_nick'])}</b>\n"
             f"Тема: <b>{html.escape(data['subject'])}</b>\n\n"
-            f"Описание:\n{html.escape(data['description'])}\n\n"
+            f"Описание:\n{format_html_links(data['description'])}\n\n"
             f"Вложений: <b>{count}</b>",
             reply_markup=_confirm_keyboard(),
         )
@@ -427,7 +444,7 @@ async def submit_ticket(callback: CallbackQuery, state: FSMContext) -> None:
                 f"Пользователь: <code>{user_id}</code>\n"
                 f"Игровой ник: <b>{nick}</b>\n"
                 f"Тема: <b>{html.escape(data['subject'])}</b>\n\n"
-                f"{html.escape(data['description'])}\n\n"
+                f"{format_html_links(data['description'])}\n\n"
                 "Статус: <b>Новое</b>\nОтветственный: не назначен"
             )
             staff_message = await callback.bot.send_message(
@@ -686,7 +703,7 @@ async def my_ticket_view(callback: CallbackQuery) -> None:
             # Keep the history screen within Telegram's 4096-character limit.
             # The full text remains available in the original chat messages.
             shortened = len(raw_body) > 350
-            body = html.escape(raw_body[:350])
+            body = format_html_links(raw_body[:350])
             if shortened:
                 body += "…"
             if item["file_type"] == "photo":
@@ -894,7 +911,7 @@ async def _process_ticket_reply(messages: list[Message], state: FSMContext) -> N
         notification_text = (
             f"💬 <b>Новое сообщение по обращению #{ticket_id}</b>\n"
             f"Пользователь: <code>{message.from_user.id}</code>"
-            + (f"\n\n{html.escape(body)}" if body else "")
+            + (f"\n\n{format_html_links(body)}" if body else "")
         )
         try:
             reply_id = ticket["staff_message_id"] if ticket["staff_chat_id"] else None
@@ -903,7 +920,7 @@ async def _process_ticket_reply(messages: list[Message], state: FSMContext) -> N
                     f"💬 Новое сообщение по обращению #{ticket_id}\n"
                     f"Пользователь: {message.from_user.id}"
                 )
-                escaped_body = html.escape(body)
+                escaped_body = format_html_links(body)
                 body_in_caption = bool(body) and len(caption) + 2 + len(escaped_body) <= 1024
                 if body_in_caption:
                     caption += f"\n\n{escaped_body}"

@@ -15,6 +15,7 @@ from aiogram.types import (
 from config import load_settings
 from database.connection import get_pool
 from handlers.media_groups import album_collector, send_attachments
+from handlers.text_format import format_html_links
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -108,7 +109,7 @@ async def _refresh_card(bot, ticket_id: int) -> None:
         f"Пользователь: <code>{row['user_id']}</code>\n"
         f"Игровой ник: <b>{html.escape(row['game_nick'] or 'не указан')}</b>\n"
         f"Тема: <b>{html.escape(row['subject'])}</b>\n\n"
-        f"{html.escape(row['description'])}\n\n"
+        f"{format_html_links(row['description'])}\n\n"
         f"Статус: <b>{STATUS_LABELS.get(row['status'], row['status'])}</b>\n"
         f"Ответственный: {assignee}"
     )
@@ -407,11 +408,11 @@ async def _process_staff_reply(messages: list[Message], state: FSMContext) -> No
         text = (
             f"💬 <b>Ответ поддержки KENT MOBILE</b>\n"
             f"Обращение <b>#{ticket_id}</b>"
-            + (f"\n\n{html.escape(body)}" if body else "")
+            + (f"\n\n{format_html_links(body)}" if body else "")
         )
         if attachments:
             caption = f"💬 Ответ поддержки KENT MOBILE · обращение #{ticket_id}"
-            escaped_body = html.escape(body)
+            escaped_body = format_html_links(body)
             body_in_caption = bool(body) and len(caption) + 2 + len(escaped_body) <= 1024
             if body_in_caption:
                 caption += f"\n\n{escaped_body}"
