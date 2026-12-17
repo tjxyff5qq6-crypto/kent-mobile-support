@@ -14,6 +14,7 @@ from aiogram.types import (
 
 from config import load_settings
 from database.connection import get_pool
+from handlers.media_groups import album_collector, send_attachments
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -303,25 +304,47 @@ async def staff_ticket_action(callback: CallbackQuery, state: FSMContext) -> Non
 
 @router.message(StaffReply.waiting_for_text)
 async def send_staff_reply(message: Message, state: FSMContext) -> None:
+    if message.media_group_id:
+        await album_collector.add(
+            message, lambda album: _process_staff_reply(album, state)
+        )
+        return
+    await _process_staff_reply([message], state)
+
+
+async def _process_staff_reply(messages: list[Message], state: FSMContext) -> None:
+    message = messages[0]
     staff_id = message.from_user.id
     if not await _is_staff(staff_id):
         await state.clear()
         await message.answer("У вас нет доступа к управлению обращениями.")
         return
 
-    body = (message.text or message.caption or "").strip()
-    file_id, file_type = _message_attachment(message)
+    body = next(
+        ((item.text or item.caption or "").strip() for item in messages
+         if (item.text or item.caption or "").strip()),
+        "",
+    )
+    attachments = [
+        (item, *_message_attachment(item))
+        for item in messages
+        if _message_attachment(item)[0]
+    ]
     if body == "/cancel":
         await state.clear()
         await message.answer("Отправка ответа отменена.")
         return
-    if not body and not file_id:
+    if not body and not attachments:
         await message.answer("Отправьте текст, фото или документ.")
         return
     if len(body) > 4000:
         await message.answer("Текст ответа не должен превышать 4000 символов.")
         return
-    if message.document and message.document.file_size and message.document.file_size > 10 * 1024 * 1024:
+    if any(
+        item.document and item.document.file_size
+        and item.document.file_size > 10 * 1024 * 1024
+        for item, _, _ in attachments
+    ):
         await message.answer("Документ больше 10 МБ. Отправьте файл меньшего размера.")
         return
 
@@ -349,12 +372,22 @@ async def send_staff_reply(message: Message, state: FSMContext) -> None:
                 await state.clear()
                 await message.answer("Обращение уже изменилось или у вас нет прав для ответа.")
                 return
-            await conn.execute(
-                """INSERT INTO ticket_messages
-                   (ticket_id, sender_id, sender_role, body, telegram_file_id, file_type)
-                   VALUES ($1, $2, 'staff', $3, $4, $5)""",
-                ticket_id, staff_id, body or None, file_id, file_type,
-            )
+            if attachments:
+                for index, (item, file_id, file_type) in enumerate(attachments):
+                    await conn.execute(
+                        """INSERT INTO ticket_messages
+                           (ticket_id, sender_id, sender_role, body, telegram_file_id, file_type)
+                           VALUES ($1, $2, 'staff', $3, $4, $5)""",
+                        ticket_id, staff_id,
+                        body or None if index == 0 else None, file_id, file_type,
+                    )
+            else:
+                await conn.execute(
+                    """INSERT INTO ticket_messages
+                       (ticket_id, sender_id, sender_role, body)
+                       VALUES ($1, $2, 'staff', $3)""",
+                    ticket_id, staff_id, body,
+                )
             await conn.execute(
                 "UPDATE tickets SET updated_at = NOW() WHERE id = $1",
                 ticket_id,
@@ -363,7 +396,8 @@ async def send_staff_reply(message: Message, state: FSMContext) -> None:
                 """INSERT INTO audit_logs (actor_id, action, ticket_id, details)
                    VALUES ($1, 'ticket_reply_sent', $2,
                            jsonb_build_object('length', $3::integer, 'file_type', $4::text))""",
-                staff_id, ticket_id, len(body), file_type,
+                staff_id, ticket_id, len(body),
+                "album" if len(attachments) > 1 else (attachments[0][2] if attachments else None),
             )
 
     delivered = True
@@ -373,28 +407,20 @@ async def send_staff_reply(message: Message, state: FSMContext) -> None:
             f"Обращение <b>#{ticket_id}</b>"
             + (f"\n\n{html.escape(body)}" if body else "")
         )
-        if file_id and file_type in ("photo", "document"):
+        if attachments:
             caption = f"💬 Ответ поддержки KENT MOBILE · обращение #{ticket_id}"
             escaped_body = html.escape(body)
             body_in_caption = bool(body) and len(caption) + 2 + len(escaped_body) <= 1024
             if body_in_caption:
                 caption += f"\n\n{escaped_body}"
-
-            if file_type == "photo":
-                sent_media = await message.bot.send_photo(
-                    ticket["user_id"], file_id, caption=caption,
-                )
-            else:
-                sent_media = await message.bot.send_document(
-                    ticket["user_id"], file_id, caption=caption,
-                )
-
-            # Telegram captions are limited to 1024 characters. Keep longer
-            # replies as a separate message, linked to the delivered attachment.
+            first_media_id, _ = await send_attachments(
+                message.bot, ticket["user_id"],
+                [item for item, _, _ in attachments], caption,
+            )
             if body and not body_in_caption:
                 await message.bot.send_message(
                     ticket["user_id"], escaped_body,
-                    reply_to_message_id=sent_media.message_id,
+                    reply_to_message_id=first_media_id,
                 )
         else:
             await message.bot.send_message(ticket["user_id"], text)
@@ -408,3 +434,4 @@ async def send_staff_reply(message: Message, state: FSMContext) -> None:
         + ("\nПользователь уведомлён." if delivered else
            "\n⚠️ Не удалось доставить сообщение пользователю. Ответ сохранён в истории.")
     )
+

@@ -16,6 +16,7 @@ from config import load_settings
 from database.connection import get_pool
 from keyboards.main import CATEGORIES, main_menu
 from handlers.staff import _ticket_keyboard
+from handlers.media_groups import album_collector, send_attachments
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -795,17 +796,40 @@ async def cancel_ticket_reply(message: Message, state: FSMContext) -> None:
 
 @router.message(TicketReply.waiting_for_text)
 async def save_ticket_reply(message: Message, state: FSMContext) -> None:
-    body = (message.text or message.caption or "").strip()
-    file_id, file_type = _message_attachment(message)
-    if not body and not file_id:
+    if message.media_group_id:
+        await album_collector.add(
+            message, lambda album: _process_ticket_reply(album, state)
+        )
+        return
+    await _process_ticket_reply([message], state)
+
+
+async def _process_ticket_reply(messages: list[Message], state: FSMContext) -> None:
+    message = messages[0]
+    body = next(
+        ((item.text or item.caption or "").strip() for item in messages
+         if (item.text or item.caption or "").strip()),
+        "",
+    )
+    attachments = [
+        (item, *_message_attachment(item))
+        for item in messages
+        if _message_attachment(item)[0]
+    ]
+    if not body and not attachments:
         await message.answer("Отправьте текст, фото или документ.")
         return
     if len(body) > 4000:
         await message.answer("Текст сообщения не должен превышать 4000 символов.")
         return
-    if message.document and message.document.file_size and message.document.file_size > 10 * 1024 * 1024:
+    if any(
+        item.document and item.document.file_size
+        and item.document.file_size > 10 * 1024 * 1024
+        for item, _, _ in attachments
+    ):
         await message.answer("Документ больше 10 МБ. Отправьте файл меньшего размера.")
         return
+
     data = await state.get_data()
     ticket_id = data.get("reply_ticket_id")
     if not ticket_id:
@@ -825,12 +849,22 @@ async def save_ticket_reply(message: Message, state: FSMContext) -> None:
                 await state.clear()
                 await message.answer("Обращение закрыто или не найдено. Сообщение не отправлено.")
                 return
-            await conn.execute(
-                """INSERT INTO ticket_messages
-                   (ticket_id, sender_id, sender_role, body, telegram_file_id, file_type)
-                   VALUES ($1, $2, 'user', $3, $4, $5)""",
-                ticket_id, message.from_user.id, body or None, file_id, file_type,
-            )
+            if attachments:
+                for index, (item, file_id, file_type) in enumerate(attachments):
+                    await conn.execute(
+                        """INSERT INTO ticket_messages
+                           (ticket_id, sender_id, sender_role, body, telegram_file_id, file_type)
+                           VALUES ($1, $2, 'user', $3, $4, $5)""",
+                        ticket_id, message.from_user.id,
+                        body or None if index == 0 else None, file_id, file_type,
+                    )
+            else:
+                await conn.execute(
+                    """INSERT INTO ticket_messages
+                       (ticket_id, sender_id, sender_role, body)
+                       VALUES ($1, $2, 'user', $3)""",
+                    ticket_id, message.from_user.id, body,
+                )
             await conn.execute(
                 "UPDATE tickets SET updated_at = NOW() WHERE id = $1",
                 ticket_id,
@@ -847,7 +881,7 @@ async def save_ticket_reply(message: Message, state: FSMContext) -> None:
         )
         try:
             reply_id = ticket["staff_message_id"] if ticket["staff_chat_id"] else None
-            if file_id and file_type in ("photo", "document"):
+            if attachments:
                 caption = (
                     f"💬 Новое сообщение по обращению #{ticket_id}\n"
                     f"Пользователь: {message.from_user.id}"
@@ -856,23 +890,14 @@ async def save_ticket_reply(message: Message, state: FSMContext) -> None:
                 body_in_caption = bool(body) and len(caption) + 2 + len(escaped_body) <= 1024
                 if body_in_caption:
                     caption += f"\n\n{escaped_body}"
-
-                if file_type == "photo":
-                    sent_media = await message.bot.send_photo(
-                        target_chat_id, file_id, caption=caption,
-                        reply_to_message_id=reply_id,
-                    )
-                else:
-                    sent_media = await message.bot.send_document(
-                        target_chat_id, file_id, caption=caption,
-                        reply_to_message_id=reply_id,
-                    )
-
-                # Long text cannot fit in Telegram's media caption.
+                first_media_id, _ = await send_attachments(
+                    message.bot, target_chat_id,
+                    [item for item, _, _ in attachments], caption, reply_id,
+                )
                 if body and not body_in_caption:
                     await message.bot.send_message(
-                        target_chat_id, html.escape(body),
-                        reply_to_message_id=sent_media.message_id,
+                        target_chat_id, escaped_body,
+                        reply_to_message_id=first_media_id or reply_id,
                     )
             else:
                 await message.bot.send_message(
