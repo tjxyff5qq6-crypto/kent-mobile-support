@@ -1,6 +1,7 @@
 import html
 
 from aiogram import F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.types import (
     CallbackQuery,
@@ -155,19 +156,21 @@ async def owner_staff_stats(callback: CallbackQuery) -> None:
         return
     text = await _staff_stats_text()
     if callback.message:
-        await callback.message.answer(
-            text,
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(
-                    text="🔄 Обновить",
-                    callback_data="owner:staff_stats",
-                )],
-                [InlineKeyboardButton(
-                    text="⬅️ Панель владельца",
-                    callback_data="owner:panel",
-                )],
-            ]),
-        )
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(
+                text="🔄 Обновить",
+                callback_data="owner:staff_stats",
+            )],
+            [InlineKeyboardButton(
+                text="⬅️ Панель владельца",
+                callback_data="owner:panel",
+            )],
+        ])
+        try:
+            await callback.message.edit_text(text, reply_markup=keyboard)
+        except TelegramBadRequest as exc:
+            if "message is not modified" not in str(exc).lower():
+                raise
 
 
 @router.callback_query(F.data == "owner:panel")
