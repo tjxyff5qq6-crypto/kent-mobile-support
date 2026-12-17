@@ -210,15 +210,8 @@ async def owner_panel_callback(callback: CallbackQuery) -> None:
         )
 
 
-@router.callback_query(F.data == "owner:blacklist")
-async def owner_blacklist(callback: CallbackQuery) -> None:
-    await callback.answer()
-    if not await _is_owner(callback.from_user.id):
-        if callback.message:
-            await _edit_callback_message(callback,"⛔ Нет доступа.")
-        return
-    pool = get_pool()
-    rows = await pool.fetch(
+async def _blacklist_view():
+    rows = await get_pool().fetch(
         """SELECT r.user_id, r.reason, u.username, u.first_name
            FROM user_restrictions r
            LEFT JOIN users u ON u.telegram_id = r.user_id
@@ -232,7 +225,7 @@ async def owner_blacklist(callback: CallbackQuery) -> None:
         if row["username"]:
             name += f" (@{row['username']})"
         lines.append(
-            f"ID: <code>{row['user_id']}</code> · {html.escape(name)}\n"
+            f"ID: <code>{row['user_id']}</code> · {html.escape(name)}\\n"
             f"Причина: {html.escape(row['reason'] or 'не указана')}"
         )
         buttons.append([InlineKeyboardButton(
@@ -242,11 +235,18 @@ async def owner_blacklist(callback: CallbackQuery) -> None:
     if not rows:
         lines.append("Список пуст.")
     buttons.append([InlineKeyboardButton(text="⬅️ Панель владельца", callback_data="owner:panel")])
-    if callback.message:
-        await _edit_callback_message(callback,
-            "\n\n".join(lines),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
-        )
+    return "\\n\\n".join(lines), InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+@router.callback_query(F.data == "owner:blacklist")
+async def owner_blacklist(callback: CallbackQuery) -> None:
+    await callback.answer()
+    if not await _is_owner(callback.from_user.id):
+        if callback.message:
+            await _edit_callback_message(callback, "⛔ Нет доступа.")
+        return
+    text, keyboard = await _blacklist_view()
+    await _edit_callback_message(callback, text, reply_markup=keyboard)
 
 
 @router.message(Command("block"))
@@ -319,12 +319,12 @@ async def owner_unblock_command(message: Message) -> None:
 async def owner_unblock_callback(callback: CallbackQuery) -> None:
     await callback.answer()
     if not await _is_owner(callback.from_user.id):
-        if callback.message:
-            await callback.message.answer("⛔ Нет доступа.")
+        await _edit_callback_message(callback, "⛔ Нет доступа.")
         return
     try:
         user_id = int((callback.data or "").rsplit(":", 1)[1])
     except ValueError:
+        await callback.answer("Некорректный ID пользователя.", show_alert=True)
         return
     pool = get_pool()
     changed = await pool.fetchval(
@@ -334,17 +334,18 @@ async def owner_unblock_callback(callback: CallbackQuery) -> None:
            RETURNING user_id""",
         user_id, callback.from_user.id,
     )
+    if changed is not None:
+        await pool.execute(
+            """INSERT INTO audit_logs (actor_id, action, details)
+               VALUES ($1, 'user_unblacklisted', jsonb_build_object('user_id', $2::bigint))""",
+            callback.from_user.id, user_id,
+        )
+    text, keyboard = await _blacklist_view()
     if changed is None:
-        if callback.message:
-            await callback.message.answer("Пользователь уже разблокирован или не найден.")
-        return
-    await pool.execute(
-        """INSERT INTO audit_logs (actor_id, action, details)
-           VALUES ($1, 'user_unblacklisted', jsonb_build_object('user_id', $2::bigint))""",
-        callback.from_user.id, user_id,
-    )
-    if callback.message:
-        await callback.message.answer(f"✅ Пользователь <code>{user_id}</code> разблокирован.")
+        text = "ℹ️ Пользователь уже разблокирован или не найден.\\n\\n" + text
+    else:
+        text = f"✅ Пользователь <code>{user_id}</code> разблокирован.\\n\\n" + text
+    await _edit_callback_message(callback, text, reply_markup=keyboard)
 
 
 @router.callback_query(F.data == "owner:toggle_intake")
