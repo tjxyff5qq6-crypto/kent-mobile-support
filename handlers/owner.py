@@ -25,6 +25,7 @@ def _owner_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="🚫 Чёрный список", callback_data="owner:blacklist")],
         [InlineKeyboardButton(text="⏸️ Переключить приём обращений", callback_data="owner:toggle_intake")],
         [InlineKeyboardButton(text="👥 Сотрудники", callback_data="owner:staff_list")],
+        [InlineKeyboardButton(text="💬 Отзывы пользователей", callback_data="owner:feedback")],
     ])
 
 
@@ -517,3 +518,42 @@ async def owner_reassign_ticket(message: Message) -> None:
     await message.answer(
         f"✅ Обращение <b>#{ticket_id}</b> переназначено сотруднику <code>{staff_id}</code>."
     )
+
+
+@router.callback_query(F.data == "owner:feedback")
+async def owner_feedback(callback: CallbackQuery) -> None:
+    await callback.answer()
+    if not await _is_owner(callback.from_user.id):
+        if callback.message:
+            await callback.message.answer("⛔ Нет доступа.")
+        return
+    pool = get_pool()
+    rows = await pool.fetch(
+        """SELECT r.ticket_id, r.rating, r.comment, r.staff_id, r.created_at,
+                  u.first_name, u.username
+           FROM ticket_ratings r
+           LEFT JOIN users u ON u.telegram_id = r.user_id
+           ORDER BY r.created_at DESC LIMIT 20"""
+    )
+    lines = ["💬 <b>Отзывы пользователей KENT MOBILE</b>", ""]
+    for row in rows:
+        author = row["first_name"] or row["username"] or "Пользователь"
+        if row["username"]:
+            author += f" (@{row['username']})"
+        comment = html.escape(row["comment"] or "Комментарий не оставлен")
+        lines.append(
+            f"Обращение <b>#{row['ticket_id']}</b> · {'⭐' * row['rating']}\\n"
+            f"Пользователь: {html.escape(author)}\\n"
+            f"Сотрудник: <code>{row['staff_id'] or 'не назначен'}</code>\\n"
+            f"{comment}"
+        )
+    if not rows:
+        lines.append("Пока нет оценок.")
+    if callback.message:
+        await callback.message.answer(
+            "\n\n".join(lines),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🔄 Обновить", callback_data="owner:feedback")],
+                [InlineKeyboardButton(text="⬅️ Панель владельца", callback_data="owner:panel")],
+            ]),
+        )
