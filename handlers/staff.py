@@ -67,15 +67,15 @@ async def _is_staff(user_id: int) -> bool:
 
 async def notify_ticket_assignment(bot, ticket_id: int, user_id: int, staff_id: int) -> None:
     """Notify the ticket author when a staff member takes or receives a ticket."""
-    staff = await get_pool().fetchrow(
-        "SELECT first_name, username FROM users WHERE telegram_id = $1",
-        staff_id,
-    )
-    name = (staff["first_name"] if staff else None) or (
-        f"@{staff['username']}" if staff and staff["username"] else None
-    )
-    assignee = html.escape(name or "сотрудник поддержки")
     try:
+        staff = await get_pool().fetchrow(
+            "SELECT first_name, username FROM users WHERE telegram_id = $1",
+            staff_id,
+        )
+        name = (staff["first_name"] if staff else None) or (
+            f"@{staff['username']}" if staff and staff["username"] else None
+        )
+        assignee = html.escape(name or "сотрудник поддержки")
         await bot.send_message(
             user_id,
             f"👤 Обращение <b>#{ticket_id}</b> назначено: <b>{assignee}</b>.\n"
