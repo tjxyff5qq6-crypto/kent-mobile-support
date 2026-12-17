@@ -360,9 +360,25 @@ async def send_staff_reply(message: Message, state: FSMContext) -> None:
             + (f"\n\n{html.escape(body)}" if body else "")
         )
         if file_id and file_type == "photo":
-            await message.bot.send_photo(ticket["user_id"], file_id, caption=text[:1000])
+            sent_media = await message.bot.send_photo(
+                ticket["user_id"], file_id,
+                caption=f"💬 Ответ поддержки KENT MOBILE · обращение #{ticket_id}",
+            )
+            if body:
+                await message.bot.send_message(
+                    ticket["user_id"], html.escape(body),
+                    reply_to_message_id=sent_media.message_id,
+                )
         elif file_id and file_type == "document":
-            await message.bot.send_document(ticket["user_id"], file_id, caption=text[:1000])
+            sent_media = await message.bot.send_document(
+                ticket["user_id"], file_id,
+                caption=f"💬 Ответ поддержки KENT MOBILE · обращение #{ticket_id}",
+            )
+            if body:
+                await message.bot.send_message(
+                    ticket["user_id"], html.escape(body),
+                    reply_to_message_id=sent_media.message_id,
+                )
         else:
             await message.bot.send_message(ticket["user_id"], text)
     except Exception:
