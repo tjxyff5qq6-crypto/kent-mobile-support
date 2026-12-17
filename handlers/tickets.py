@@ -327,6 +327,7 @@ async def submit_ticket(callback: CallbackQuery, state: FSMContext) -> None:
                     )
 
         staff_notified = False
+        attachments_forwarded = True
         settings = load_settings()
         if settings.staff_channel_id:
             try:
@@ -363,6 +364,7 @@ async def submit_ticket(callback: CallbackQuery, state: FSMContext) -> None:
                                 reply_to_message_id=sent.message_id,
                             )
                     except Exception:
+                        attachments_forwarded = False
                         logger.exception("Could not forward attachment for ticket #%s", ticket_id)
                 staff_notified = True
             except Exception:
@@ -374,6 +376,8 @@ async def submit_ticket(callback: CallbackQuery, state: FSMContext) -> None:
             notice += "\nСотрудники уведомлены." if staff_notified else (
                 "\n⚠️ Обращение сохранено, но уведомление в служебный канал пока не настроено."
             )
+            if staff_notified and data.get("attachments") and not attachments_forwarded:
+                notice += "\n⚠️ Не все вложения удалось переслать сотрудникам."
             await callback.message.answer(notice)
     except ValueError as exc:
         if callback.message:
