@@ -109,12 +109,17 @@ async def _refresh_card(bot, ticket_id: int) -> None:
         f"Статус: <b>{STATUS_LABELS.get(row['status'], row['status'])}</b>\n"
         f"Ответственный: {assignee}"
     )
-    await bot.edit_message_text(
-        chat_id=row["staff_chat_id"],
-        message_id=row["staff_message_id"],
-        text=text,
-        reply_markup=_ticket_keyboard(row["id"], row["status"], row["assigned_to"]),
-    )
+    try:
+        await bot.edit_message_text(
+            chat_id=row["staff_chat_id"],
+            message_id=row["staff_message_id"],
+            text=text,
+            reply_markup=_ticket_keyboard(row["id"], row["status"], row["assigned_to"]),
+        )
+    except Exception:
+        # The database action must remain successful even if the staff card
+        # was deleted or Telegram temporarily refuses to edit it.
+        logger.exception("Could not refresh staff card for ticket #%s", ticket_id)
 
 
 @router.callback_query(F.data.startswith("staff:"))
