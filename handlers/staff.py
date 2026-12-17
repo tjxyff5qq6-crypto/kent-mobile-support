@@ -33,6 +33,14 @@ class StaffReply(StatesGroup):
     waiting_for_text = State()
 
 
+def _message_attachment(message: Message):
+    if message.photo:
+        return message.photo[-1].file_id, "photo"
+    if message.document:
+        return message.document.file_id, "document"
+    return None, None
+
+
 async def _staff_notice(callback: CallbackQuery, text: str, show_alert: bool = False) -> None:
     try:
         await callback.bot.send_message(callback.from_user.id, text)
@@ -196,9 +204,9 @@ async def staff_ticket_action(callback: CallbackQuery, state: FSMContext) -> Non
         try:
             await callback.bot.send_message(
                 callback.from_user.id,
-                f"✉️ Напишите ответ для пользователя по обращению <b>#{ticket_id}</b>.\\n\\n"
-                "Сообщение будет отправлено от имени KENT MOBILE. "
-                "Для отмены отправьте /cancel.",
+                f"✉️ Отправьте ответ по обращению <b>#{ticket_id}</b>.\\n"
+                "Можно отправить текст, фото или документ (до 10 МБ). "
+                "Ответ будет отправлен от имени KENT MOBILE. Для отмены — /cancel.",
             )
             # The private prompt itself confirms that reply mode is ready.
         except Exception:
@@ -293,13 +301,20 @@ async def send_staff_reply(message: Message, state: FSMContext) -> None:
         await message.answer("У вас нет доступа к управлению обращениями.")
         return
 
-    body = (message.text or "").strip()
+    body = (message.text or message.caption or "").strip()
+    file_id, file_type = _message_attachment(message)
     if body == "/cancel":
         await state.clear()
         await message.answer("Отправка ответа отменена.")
         return
-    if not body or len(body) > 4000:
-        await message.answer("Ответ должен содержать от 1 до 4000 символов. Попробуйте ещё раз.")
+    if not body and not file_id:
+        await message.answer("Отправьте текст, фото или документ.")
+        return
+    if len(body) > 4000:
+        await message.answer("Текст ответа не должен превышать 4000 символов.")
+        return
+    if message.document and message.document.file_size and message.document.file_size > 10 * 1024 * 1024:
+        await message.answer("Документ больше 10 МБ. Отправьте файл меньшего размера.")
         return
 
     data = await state.get_data()
@@ -321,9 +336,10 @@ async def send_staff_reply(message: Message, state: FSMContext) -> None:
                 await message.answer("Обращение уже изменилось или больше не назначено вам.")
                 return
             await conn.execute(
-                """INSERT INTO ticket_messages (ticket_id, sender_id, sender_role, body)
-                   VALUES ($1, $2, 'staff', $3)""",
-                ticket_id, staff_id, body,
+                """INSERT INTO ticket_messages
+                   (ticket_id, sender_id, sender_role, body, telegram_file_id, file_type)
+                   VALUES ($1, $2, 'staff', $3, $4, $5)""",
+                ticket_id, staff_id, body or None, file_id, file_type,
             )
             await conn.execute(
                 "UPDATE tickets SET updated_at = NOW() WHERE id = $1",
@@ -331,17 +347,24 @@ async def send_staff_reply(message: Message, state: FSMContext) -> None:
             )
             await conn.execute(
                 """INSERT INTO audit_logs (actor_id, action, ticket_id, details)
-                   VALUES ($1, 'ticket_reply_sent', $2, jsonb_build_object('length', $3::integer))""",
-                staff_id, ticket_id, len(body),
+                   VALUES ($1, 'ticket_reply_sent', $2,
+                           jsonb_build_object('length', $3::integer, 'file_type', $4::text))""",
+                staff_id, ticket_id, len(body), file_type,
             )
 
     delivered = True
     try:
-        await message.bot.send_message(
-            ticket["user_id"],
+        text = (
             f"💬 <b>Ответ поддержки KENT MOBILE</b>\n"
-            f"Обращение <b>#{ticket_id}</b>\n\n{html.escape(body)}",
+            f"Обращение <b>#{ticket_id}</b>"
+            + (f"\n\n{html.escape(body)}" if body else "")
         )
+        if file_id and file_type == "photo":
+            await message.bot.send_photo(ticket["user_id"], file_id, caption=text[:1000])
+        elif file_id and file_type == "document":
+            await message.bot.send_document(ticket["user_id"], file_id, caption=text[:1000])
+        else:
+            await message.bot.send_message(ticket["user_id"], text)
     except Exception:
         delivered = False
         logger.exception("Could not deliver staff reply for ticket #%s", ticket_id)
