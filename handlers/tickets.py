@@ -3,6 +3,7 @@ import html
 import logging
 
 from aiogram import F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -19,6 +20,16 @@ from handlers.staff import _ticket_keyboard
 router = Router()
 logger = logging.getLogger(__name__)
 _attachment_locks: dict[int, asyncio.Lock] = {}
+
+
+async def _edit_user_callback_message(callback: CallbackQuery, *args, **kwargs) -> None:
+    if callback.message is None:
+        return
+    try:
+        await callback.message.edit_text(*args, **kwargs)
+    except TelegramBadRequest as exc:
+        if "message is not modified" not in str(exc).lower():
+            raise
 
 OPEN_STATUSES = ("new", "in_progress", "waiting")
 
@@ -512,8 +523,12 @@ async def my_tickets_handler(callback: CallbackQuery) -> None:
     if not callback.message:
         return
     if not rows:
-        await callback.message.answer(
+        await _edit_user_callback_message(
+            callback,
             "📂 <b>Мои обращения</b>\n\nУ вас пока нет обращений.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="⬅️ Главное меню", callback_data="main_menu")]
+            ]),
         )
         return
 
@@ -528,7 +543,8 @@ async def my_tickets_handler(callback: CallbackQuery) -> None:
             callback_data=f"myticket:view:{row['id']}",
         )])
     buttons.append([InlineKeyboardButton(text="⬅️ Главное меню", callback_data="main_menu")])
-    await callback.message.answer(
+    await _edit_user_callback_message(
+        callback,
         f"📂 <b>Мои обращения</b>\n\nВсего: {len(rows)}"
         + ("\nПоказаны последние 20 обращений." if len(rows) == 20 else "")
         + "\n\nВыберите обращение, чтобы посмотреть переписку и статус:",
@@ -543,7 +559,7 @@ async def my_ticket_view(callback: CallbackQuery) -> None:
         ticket_id = int((callback.data or "").split(":")[2])
     except (ValueError, IndexError):
         if callback.message:
-            await callback.message.answer("Некорректный номер обращения.")
+            await _edit_user_callback_message(callback, "Некорректный номер обращения.")
         return
 
     pool = get_pool()
@@ -554,7 +570,13 @@ async def my_ticket_view(callback: CallbackQuery) -> None:
     )
     if ticket is None:
         if callback.message:
-            await callback.message.answer("Обращение не найдено.")
+            await _edit_user_callback_message(
+                callback,
+                "Обращение не найдено.",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="⬅️ К списку обращений", callback_data="my_tickets")]
+                ]),
+            )
         return
 
     messages = await pool.fetch(
@@ -588,7 +610,8 @@ async def my_ticket_view(callback: CallbackQuery) -> None:
     if len(messages) == 15:
         text += "\n\nПоказаны последние 15 сообщений."
     if callback.message:
-        await callback.message.answer(
+        await _edit_user_callback_message(
+            callback,
             text,
             reply_markup=_my_ticket_keyboard(ticket_id, ticket["status"]),
         )
