@@ -736,15 +736,17 @@ async def my_ticket_open_attachment(callback: CallbackQuery) -> None:
         await callback.answer("Вложение не найдено.", show_alert=True)
         return
 
+    if row["file_type"] not in ("photo", "document"):
+        await callback.answer("Неподдерживаемый тип вложения.", show_alert=True)
+        return
+
     await callback.answer()
     caption = f"Вложение из обращения #{ticket_id}"
     try:
         if row["file_type"] == "photo":
             await callback.bot.send_photo(callback.from_user.id, row["telegram_file_id"], caption=caption)
-        elif row["file_type"] == "document":
-            await callback.bot.send_document(callback.from_user.id, row["telegram_file_id"], caption=caption)
         else:
-            await callback.answer("Неподдерживаемый тип вложения.", show_alert=True)
+            await callback.bot.send_document(callback.from_user.id, row["telegram_file_id"], caption=caption)
     except Exception:
         logger.exception("Could not resend attachment %s from ticket #%s", message_id, ticket_id)
         try:
