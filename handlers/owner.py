@@ -16,6 +16,16 @@ from handlers.staff import _refresh_card
 
 router = Router()
 
+async def _edit_callback_message(callback: CallbackQuery, *args, **kwargs) -> None:
+    if not callback.message:
+        return
+    try:
+        await callback.message.edit_text(*args, **kwargs)
+    except TelegramBadRequest as exc:
+        if "message is not modified" not in str(exc).lower():
+            raise
+
+
 
 def _role_label(role: str | None) -> str:
     return {
@@ -178,14 +188,14 @@ async def owner_panel_callback(callback: CallbackQuery) -> None:
     await callback.answer()
     if not await _is_owner(callback.from_user.id):
         if callback.message:
-            await callback.message.answer("⛔ Нет доступа.")
+            await _edit_callback_message(callback,"⛔ Нет доступа.")
         return
     if callback.message:
         intake_paused = await get_pool().fetchval(
             "SELECT value FROM app_settings WHERE key = 'intake_paused'"
         )
         intake_status = "приостановлен" if intake_paused == "true" else "открыт"
-        await callback.message.answer(
+        await _edit_callback_message(callback,
             "🛡 <b>Панель владельца KENT MOBILE</b>\n"
             f"Приём новых обращений: <b>{intake_status}</b>\n\n"
             "Блокировка: <code>/block ID причина</code>\n"
@@ -205,7 +215,7 @@ async def owner_blacklist(callback: CallbackQuery) -> None:
     await callback.answer()
     if not await _is_owner(callback.from_user.id):
         if callback.message:
-            await callback.message.answer("⛔ Нет доступа.")
+            await _edit_callback_message(callback,"⛔ Нет доступа.")
         return
     pool = get_pool()
     rows = await pool.fetch(
@@ -233,7 +243,7 @@ async def owner_blacklist(callback: CallbackQuery) -> None:
         lines.append("Список пуст.")
     buttons.append([InlineKeyboardButton(text="⬅️ Панель владельца", callback_data="owner:panel")])
     if callback.message:
-        await callback.message.answer(
+        await _edit_callback_message(callback,
             "\n\n".join(lines),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
         )
@@ -342,7 +352,7 @@ async def owner_toggle_intake(callback: CallbackQuery) -> None:
     await callback.answer()
     if not await _is_owner(callback.from_user.id):
         if callback.message:
-            await callback.message.answer("⛔ Нет доступа.")
+            await _edit_callback_message(callback,"⛔ Нет доступа.")
         return
 
     pool = get_pool()
@@ -366,7 +376,7 @@ async def owner_toggle_intake(callback: CallbackQuery) -> None:
         callback.from_user.id, paused,
     )
     if callback.message:
-        await callback.message.answer(
+        await _edit_callback_message(callback,
             "⏸️ Приём новых обращений приостановлен."
             if paused else "✅ Приём новых обращений снова открыт.",
             reply_markup=_owner_keyboard(),
@@ -378,7 +388,7 @@ async def owner_staff_list(callback: CallbackQuery) -> None:
     await callback.answer()
     if not await _is_owner(callback.from_user.id):
         if callback.message:
-            await callback.message.answer("⛔ Нет доступа.")
+            await _edit_callback_message(callback,"⛔ Нет доступа.")
         return
     pool = get_pool()
     rows = await pool.fetch(
@@ -406,7 +416,7 @@ async def owner_staff_list(callback: CallbackQuery) -> None:
         "🧩 Специалист — только назначенные ему обращения."
     )
     if callback.message:
-        await callback.message.answer(
+        await _edit_callback_message(callback,
             "\n\n".join(lines),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="🔄 Обновить", callback_data="owner:staff_list")],
@@ -557,7 +567,7 @@ async def owner_feedback(callback: CallbackQuery) -> None:
     await callback.answer()
     if not await _is_owner(callback.from_user.id):
         if callback.message:
-            await callback.message.answer("⛔ Нет доступа.")
+            await _edit_callback_message(callback,"⛔ Нет доступа.")
         return
     pool = get_pool()
     rows = await pool.fetch(
@@ -582,7 +592,7 @@ async def owner_feedback(callback: CallbackQuery) -> None:
     if not rows:
         lines.append("Пока нет оценок.")
     if callback.message:
-        await callback.message.answer(
+        await _edit_callback_message(callback,
             "\n\n".join(lines),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="🔄 Обновить", callback_data="owner:feedback")],
@@ -596,7 +606,7 @@ async def owner_audit_log(callback: CallbackQuery) -> None:
     await callback.answer()
     if not await _is_owner(callback.from_user.id):
         if callback.message:
-            await callback.message.answer("⛔ Нет доступа.")
+            await _edit_callback_message(callback,"⛔ Нет доступа.")
         return
     pool = get_pool()
     rows = await pool.fetch(
@@ -617,7 +627,7 @@ async def owner_audit_log(callback: CallbackQuery) -> None:
     if not rows:
         lines.append("Журнал пока пуст.")
     if callback.message:
-        await callback.message.answer(
+        await _edit_callback_message(callback,
             "\n\n".join(lines),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="🔄 Обновить", callback_data="owner:audit")],
