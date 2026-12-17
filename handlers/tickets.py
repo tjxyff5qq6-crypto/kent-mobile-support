@@ -763,7 +763,14 @@ async def save_ticket_reply(message: Message, state: FSMContext) -> None:
     await message.answer(
         f"✅ Сообщение сохранено в истории обращения #{ticket_id}."
         + (" Сотрудники уведомлены." if delivered else
-           "\n⚠️ Сообщение сохранено, но уведомление сотрудникам не доставлено.")
+           "\n⚠️ Сообщение сохранено, но уведомление сотрудникам не доставлено."),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(
+                text=f"📨 Открыть обращение #{ticket_id}",
+                callback_data=f"myticket:view:{ticket_id}",
+            )],
+            [InlineKeyboardButton(text="📂 Мои обращения", callback_data="my_tickets")],
+        ]),
     )
 
 @router.callback_query(F.data.startswith("ticket:rate:"))
