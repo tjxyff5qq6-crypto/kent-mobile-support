@@ -362,6 +362,7 @@ async def _staff_stats_text() -> str:
                COUNT(*) FILTER (WHERE status = 'closed') AS closed_tickets
            FROM tickets"""
     )
+    owner_ids = sorted(load_settings().owner_ids)
     rows = await pool.fetch(
         """WITH members AS (
                SELECT telegram_id FROM staff
@@ -369,17 +370,20 @@ async def _staff_stats_text() -> str:
                SELECT assigned_to AS telegram_id
                FROM tickets
                WHERE assigned_to IS NOT NULL
+               UNION
+               SELECT UNNEST($1::bigint[]) AS telegram_id
            )
            SELECT
                m.telegram_id,
-               s.role,
+               CASE WHEN m.telegram_id = ANY($1::bigint[]) THEN 'owner'
+                    ELSE s.role END AS role,
                u.first_name,
                u.username,
                COUNT(t.id) AS assigned_total,
                COUNT(t.id) FILTER (WHERE t.status IN ('resolved', 'closed')) AS resolved_total,
                COUNT(t.id) FILTER (WHERE t.status = 'rejected') AS rejected_total,
                COUNT(t.id) FILTER (WHERE t.status IN ('new', 'in_progress', 'waiting')) AS active_total,
-               COUNT(r.ticket_id) AS rating_count,
+               COUNT(DISTINCT r.ticket_id) AS rating_count,
                ROUND(AVG(r.rating)::numeric, 2) AS average_rating
            FROM members m
            LEFT JOIN staff s ON s.telegram_id = m.telegram_id
@@ -387,7 +391,8 @@ async def _staff_stats_text() -> str:
            LEFT JOIN tickets t ON t.assigned_to = m.telegram_id
            LEFT JOIN ticket_ratings r ON r.ticket_id = t.id
            GROUP BY m.telegram_id, s.role, u.first_name, u.username
-           ORDER BY resolved_total DESC, assigned_total DESC, m.telegram_id"""
+           ORDER BY resolved_total DESC, assigned_total DESC, m.telegram_id""",
+        owner_ids,
     )
 
     lines = [
