@@ -24,6 +24,7 @@ class AlbumCollector:
         self.quiet_period = quiet_period
         self._groups = {}
         self._tasks = set()
+        self._chat_tasks = {}
         self._lock = asyncio.Lock()
 
     async def add(self, message: Message, processor) -> None:
@@ -41,9 +42,27 @@ class AlbumCollector:
                 task = asyncio.create_task(self._collect(key, group))
                 group["task"] = task
                 self._tasks.add(task)
+                self._chat_tasks.setdefault(message.chat.id, set()).add(task)
                 task.add_done_callback(self._tasks.discard)
+                task.add_done_callback(
+                    lambda done, chat_id=message.chat.id: self._discard_chat_task(chat_id, done)
+                )
             group["messages"][message.message_id] = message
             group["event"].set()
+
+    def _discard_chat_task(self, chat_id: int, task: asyncio.Task) -> None:
+        tasks = self._chat_tasks.get(chat_id)
+        if tasks is None:
+            return
+        tasks.discard(task)
+        if not tasks:
+            self._chat_tasks.pop(chat_id, None)
+
+    async def flush_chat(self, chat_id: int) -> None:
+        """Wait for all already-received albums in a chat to finish processing."""
+        tasks = list(self._chat_tasks.get(chat_id, ()))
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _collect(self, key, group) -> None:
         try:

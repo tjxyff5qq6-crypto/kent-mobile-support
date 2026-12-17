@@ -311,6 +311,7 @@ async def finish_ticket_attachments(callback: CallbackQuery, state: FSMContext) 
     if await state.get_state() != TicketForm.waiting_for_attachments.state:
         await callback.answer("Этап вложений уже завершён. Начните обращение заново.", show_alert=True)
         return
+    await album_collector.flush_chat(callback.from_user.id)
     data = await state.get_data()
     required = ("category", "game_nick", "subject", "description")
     if not all(data.get(key) for key in required):
@@ -852,6 +853,7 @@ async def save_ticket_reply(message: Message, state: FSMContext) -> None:
             message, lambda album: _process_ticket_reply(album, state)
         )
         return
+    await album_collector.flush_chat(message.chat.id)
     await _process_ticket_reply([message], state)
 
 

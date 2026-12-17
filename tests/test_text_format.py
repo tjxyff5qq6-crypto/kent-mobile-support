@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace
 
-from handlers.media_groups import send_attachments
+from handlers.media_groups import AlbumCollector, send_attachments
 from handlers.text_format import format_html_links
 
 
@@ -48,6 +48,23 @@ class VideoAttachmentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first_id, 101)
         self.assertTrue(captioned)
         self.assertEqual(bot.calls[0][0], "send_video")
+
+
+    async def test_flush_chat_waits_for_album_processing(self):
+        collector = AlbumCollector(quiet_period=0.01)
+        processed = []
+        async def processor(album):
+            processed.extend(item.message_id for item in album)
+        def fake_message(message_id):
+            return SimpleNamespace(
+                chat=SimpleNamespace(id=777),
+                media_group_id="album-1",
+                message_id=message_id,
+            )
+        await collector.add(fake_message(1), processor)
+        await collector.add(fake_message(2), processor)
+        await collector.flush_chat(777)
+        self.assertEqual(processed, [1, 2])
 
     async def test_video_album_is_sent_as_media_group(self):
         bot = FakeBot()

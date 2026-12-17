@@ -338,6 +338,7 @@ async def send_staff_reply(message: Message, state: FSMContext) -> None:
             message, lambda album: _process_staff_reply(album, state)
         )
         return
+    await album_collector.flush_chat(message.chat.id)
     await _process_staff_reply([message], state)
 
 
