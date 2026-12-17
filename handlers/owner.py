@@ -71,6 +71,8 @@ _AUDIT_ACTIONS = {
     "user_temp_blocked": ("⏳", "Выдана временная блокировка"),
     "user_temp_unblocked": ("🔓", "Временная блокировка снята"),
     "user_restriction_removed": ("✅", "Ограничение с пользователя снято"),
+    "backup_created": ("🗄", "Создана резервная копия базы данных"),
+    "backup_failed": ("⚠️", "Ошибка создания резервной копии"),
 }
 
 _AUDIT_STATUSES = {
@@ -1196,14 +1198,24 @@ async def owner_create_backup(callback: CallbackQuery) -> None:
             result_text = "⌛ Создание копии превысило лимит времени (15 минут). Проверьте доступность базы данных."
         else:
             result_text = (
-                "✅ <b>Резервная копия создана и отправлена в закрытый STAFF-канал.</b>"
+                "✅ <b>Зашифрованная резервная копия отправлена в закрытый STAFF-канал.</b>"
                 if process.returncode == 0
-                else "❌ <b>Не удалось создать резервную копию.</b> Проверьте логи Render: возможно, не установлен pg_dump или база временно недоступна."
+                else "❌ <b>Не удалось создать зашифрованную резервную копию.</b> Проверьте логи Render."
             )
     except Exception:
         result_text = "❌ <b>Не удалось запустить резервное копирование.</b> Проверьте логи Render."
     finally:
         _BACKUP_RUNNING = False
+
+    try:
+        await get_pool().execute(
+            """INSERT INTO audit_logs (actor_id, action, details)
+               VALUES ($1, $2, jsonb_build_object('encrypted', TRUE, 'destination', 'staff'))""",
+            callback.from_user.id,
+            "backup_created" if "process" in locals() and process.returncode == 0 else "backup_failed",
+        )
+    except Exception:
+        pass
 
     if callback.message:
         await _edit_callback_message(
