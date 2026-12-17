@@ -31,6 +31,34 @@ async def _edit_user_callback_message(callback: CallbackQuery, *args, **kwargs) 
         if "message is not modified" not in str(exc).lower():
             raise
 
+CATEGORY_GUIDANCE = {
+    "support": {
+        "intro": "Опишите техническую проблему: когда она появилась, что именно происходит и повторяется ли ошибка.",
+        "subject": "Например: «Не удаётся войти в игру».",
+        "description": "Укажите последовательность действий и текст ошибки. Не отправляйте пароли или коды.",
+    },
+    "complaint": {
+        "intro": "Расскажите, на что или на кого вы хотите пожаловаться. Укажите факты и обстоятельства спокойно и подробно.",
+        "subject": "Например: «Жалоба на поведение игрока».",
+        "description": "Опишите ситуацию, примерное время и участников. При необходимости приложите подтверждающие материалы.",
+    },
+    "question": {
+        "intro": "Сформулируйте вопрос так, чтобы команда поддержки могла дать точный ответ.",
+        "subject": "Например: «Как восстановить доступ к аккаунту?».",
+        "description": "Опишите, что именно хотите узнать, и добавьте контекст, который поможет разобраться.",
+    },
+    "idea": {
+        "intro": "Поделитесь предложением по улучшению KENT MOBILE.",
+        "subject": "Например: «Идея для нового игрового события».",
+        "description": "Расскажите, как должна работать идея и какую пользу она принесёт игрокам.",
+    },
+    "cooperation": {
+        "intro": "Расскажите о предложении по сотрудничеству и укажите удобный способ связи, если хотите получить ответ.",
+        "subject": "Например: «Предложение о партнёрстве».",
+        "description": "Кратко опишите проект, формат сотрудничества и ожидаемый результат. Не указывайте личные секреты.",
+    },
+}
+
 OPEN_STATUSES = ("new", "in_progress", "waiting")
 
 
@@ -102,10 +130,10 @@ async def begin_ticket(callback: CallbackQuery, state: FSMContext) -> None:
     if callback.message:
         await _edit_user_callback_message(callback,
             f"📨 <b>Новое обращение: {html.escape(category)}</b>\n\n"
-            "Перед началом: это автоматизированная система поддержки, а не живой сотрудник. "
+            f"{html.escape(CATEGORY_GUIDANCE.get(key, {}).get('intro', 'Опишите ваш вопрос подробно.'))}\n\n"
+            "Это автоматизированная система поддержки, а не живой сотрудник. "
             "Не отправляйте пароли, коды подтверждения и другие секреты.\n\n"
-            "Укажите игровой ник, тему и подробное описание. Перед отправкой вы сможете "
-            "проверить обращение. Незавершённые обращения не отправляются.\n\n"
+            "Перед отправкой вы сможете проверить обращение. Незавершённые обращения не отправляются.\n\n"
             + (f"Сейчас в профиле указан ник: <b>{html.escape(nick)}</b>. "
                "Отправьте новый ник, если хотите его изменить, или нажмите «Продолжить»."
                if nick else "Для начала укажите свой игровой ник."),
@@ -162,9 +190,12 @@ async def receive_nick(message: Message, state: FSMContext) -> None:
     )
     await state.update_data(game_nick=nick)
     await state.set_state(TicketForm.waiting_for_subject)
+    data = await state.get_data()
+    subject_hint = CATEGORY_GUIDANCE.get(data.get("category_key"), {}).get("subject", "")
     await message.answer(
-        f"Ник сохранён: <b>{html.escape(nick)}</b>\n\n"
-        "Теперь введите тему обращения (от 5 до 100 символов).",
+        f"Ник сохранён: <b>{html.escape(nick)}</b>\\n\\n"
+        + (f"{subject_hint}\\n" if subject_hint else "")
+        + "Введите тему обращения (от 5 до 100 символов).",
         reply_markup=_cancel_keyboard(),
     )
 
@@ -177,8 +208,11 @@ async def receive_subject(message: Message, state: FSMContext) -> None:
         return
     await state.update_data(subject=subject)
     await state.set_state(TicketForm.waiting_for_description)
+    data = await state.get_data()
+    guidance = CATEGORY_GUIDANCE.get(data.get("category_key"), {})
     await message.answer(
-        "Опишите ситуацию подробно (от 20 до 4000 символов).",
+        f"{guidance.get('description', 'Опишите ситуацию подробно.')}\\n\\n"
+        "Подробное описание (от 20 до 4000 символов):",
         reply_markup=_cancel_keyboard(),
     )
 
