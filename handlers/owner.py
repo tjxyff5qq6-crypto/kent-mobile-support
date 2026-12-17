@@ -1,4 +1,5 @@
 import html
+import json
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
@@ -25,6 +26,94 @@ async def _edit_callback_message(callback: CallbackQuery, *args, **kwargs) -> No
         if "message is not modified" not in str(exc).lower():
             raise
 
+
+
+
+_AUDIT_ACTIONS = {
+    "ticket_taken": ("📥", "Обращение принято в работу"),
+    "ticket_reply_sent": ("💬", "Отправлен ответ по обращению"),
+    "ticket_rated": ("⭐", "Пользователь оценил обращение"),
+    "ticket_rating_comment_added": ("📝", "Добавлен комментарий к оценке"),
+    "ticket_status_changed": ("🔄", "Изменён статус обращения"),
+    "ticket_reassigned": ("👤", "Изменён ответственный"),
+    "ticket_intake_toggled": ("⏯️", "Изменён приём обращений"),
+    "staff_added": ("➕", "Сотрудник добавлен"),
+    "staff_removed": ("➖", "Сотрудник удалён"),
+    "user_blacklisted": ("🚫", "Пользователь добавлен в чёрный список"),
+    "user_temp_blocked": ("⏳", "Выдана временная блокировка"),
+    "user_temp_unblocked": ("🔓", "Временная блокировка снята"),
+    "user_restriction_removed": ("✅", "Ограничение с пользователя снято"),
+}
+
+_AUDIT_STATUSES = {
+    "new": "Новое",
+    "in_progress": "В работе",
+    "waiting": "Ожидает ответа",
+    "resolved": "Решено",
+    "rejected": "Отклонено",
+    "closed": "Закрыто",
+}
+
+def _audit_action_label(action: str) -> tuple[str, str]:
+    return _AUDIT_ACTIONS.get(action, ("📌", action.replace("_", " ").capitalize()))
+
+def _audit_details_text(action: str, raw_details: str | None) -> list[str]:
+    if not raw_details:
+        return []
+    try:
+        details = json.loads(raw_details)
+    except (TypeError, ValueError):
+        return [html.escape(str(raw_details)[:180])]
+    if not isinstance(details, dict):
+        return []
+
+    result: list[str] = []
+    if action == "ticket_status_changed":
+        old = _AUDIT_STATUSES.get(details.get("old_status"), details.get("old_status") or "—")
+        new = _AUDIT_STATUSES.get(details.get("new_status"), details.get("new_status") or "—")
+        result.append(f"Статус: <b>{html.escape(str(old))}</b> → <b>{html.escape(str(new))}</b>")
+    elif action == "ticket_taken":
+        result.append("Ответственный: сотрудник принял обращение")
+    elif action == "ticket_reassigned":
+        old_id = details.get("old_assignee")
+        new_id = details.get("new_assignee")
+        result.append(f"Было назначено: <code>{old_id if old_id is not None else 'не назначено'}</code>")
+        result.append(f"Новый ответственный: <code>{new_id if new_id is not None else 'не указан'}</code>")
+    elif action == "ticket_reply_sent":
+        length = details.get("length", 0)
+        result.append("Ответ: текст" + (f" ({length} симв.)" if length else ""))
+        file_type = details.get("file_type")
+        if file_type:
+            labels = {
+                "album": "альбом вложений", "photo": "фото", "video": "видео",
+                "document": "документ", "animation": "анимация", "voice": "голосовое сообщение",
+                "audio": "аудио", "video_note": "видеосообщение",
+            }
+            result.append(f"Вложения: {html.escape(labels.get(str(file_type), str(file_type)))}")
+    elif action == "ticket_rated":
+        rating = max(0, min(5, int(details.get("rating", 0) or 0)))
+        result.append(f"Оценка: {'⭐' * rating} ({rating}/5)")
+    elif action == "ticket_rating_comment_added":
+        result.append(f"Комментарий к оценке добавлен ({details.get('length', 0)} симв.)")
+    elif action == "ticket_intake_toggled":
+        result.append("Приём новых обращений: " + ("приостановлен" if details.get("paused") else "открыт"))
+    elif action == "staff_added":
+        result.append(f"ID сотрудника: <code>{details.get('staff_id', '—')}</code>")
+        role = _role_label(str(details.get("role", "")))
+        result.append(f"Роль: {html.escape(role)}")
+    elif action == "staff_removed":
+        result.append(f"ID сотрудника: <code>{details.get('staff_id', '—')}</code>")
+    elif action in ("user_blacklisted", "user_temp_blocked", "user_temp_unblocked", "user_restriction_removed"):
+        result.append(f"ID пользователя: <code>{details.get('user_id', '—')}</code>")
+        if details.get("minutes") is not None:
+            result.append(f"Срок: {details['minutes']} мин.")
+        if details.get("reason"):
+            result.append(f"Причина: {html.escape(str(details['reason'])[:120])}")
+    else:
+        for key, value in details.items():
+            label = key.replace("_", " ").capitalize()
+            result.append(f"{html.escape(label)}: {html.escape(str(value))}")
+    return result
 
 
 def _role_label(role: str | None) -> str:
@@ -796,31 +885,44 @@ async def owner_audit_log(callback: CallbackQuery) -> None:
     await callback.answer()
     if not await _is_owner(callback.from_user.id):
         if callback.message:
-            await _edit_callback_message(callback,"⛔ Нет доступа.")
+            await _edit_callback_message(callback, "⛔ Нет доступа.")
         return
-    pool = get_pool()
-    rows = await pool.fetch(
+    rows = await get_pool().fetch(
         """SELECT actor_id, action, ticket_id, details::text AS details, created_at
            FROM audit_logs
            ORDER BY created_at DESC LIMIT 15"""
     )
-    lines = ["📜 <b>Журнал действий KENT MOBILE</b>", ""]
-    for row in rows:
-        stamp = row["created_at"].strftime("%d.%m.%Y %H:%M")
-        details = html.escape((row["details"] or "")[:140])
-        lines.append(
-            f"<b>{html.escape(row['action'])}</b> · {stamp}\n"
-            f"Сотрудник: <code>{row['actor_id']}</code>"
-            + (f" · Обращение #{row['ticket_id']}" if row["ticket_id"] else "")
-            + (f"\n<code>{details}</code>" if details else "")
+    lines = [
+        "📜 <b>Журнал действий KENT MOBILE</b>",
+        "<i>Последние 15 событий · сначала новые</i>",
+        "",
+    ]
+    for index, row in enumerate(rows):
+        action = str(row["action"] or "")
+        icon, title = _audit_action_label(action)
+        stamp = row["created_at"].strftime("%d.%m.%Y · %H:%M")
+        actor_label = "Пользователь" if action in ("ticket_rated", "ticket_rating_comment_added") else "Сотрудник / владелец"
+        context = f"Обращение <b>#{row['ticket_id']}</b>" if row["ticket_id"] else "Без привязки к обращению"
+        details = _audit_details_text(action, row["details"])
+        entry = (
+            f"{icon} <b>{html.escape(title)}</b>\n"
+            f"🕒 {stamp}\n"
+            f"👤 {actor_label}: <code>{row['actor_id']}</code>\n"
+            f"📁 {context}"
         )
+        if details:
+            entry += "\n" + "\n".join(details)
+        lines.append(entry)
+        if index != len(rows) - 1:
+            lines.append("━━━━━━━━━━━━━━")
     if not rows:
-        lines.append("Журнал пока пуст.")
+        lines.append("Пока событий нет.")
     if callback.message:
-        await _edit_callback_message(callback,
+        await _edit_callback_message(
+            callback,
             "\n\n".join(lines),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="🔄 Обновить", callback_data="owner:audit")],
+                [InlineKeyboardButton(text="🔄 Обновить журнал", callback_data="owner:audit")],
                 [InlineKeyboardButton(text="⬅️ Панель владельца", callback_data="owner:panel")],
             ]),
         )
