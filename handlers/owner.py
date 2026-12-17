@@ -1,8 +1,6 @@
 import asyncio
 import html
 import json
-import os
-import shutil
 import time
 
 from aiogram import F, Router
@@ -216,17 +214,7 @@ async def _technical_health_text(bot) -> str:
         lines.append("⚙️ CPU: <i>метрика недоступна</i>")
     else:
         cpu_icon = "🟢" if cpu_percent < 70 else "🟡" if cpu_percent < 90 else "🔴"
-        lines.append(f"{cpu_icon} CPU хоста: <b>{cpu_percent:.1f}%</b>")
-
-    try:
-        load_1, load_5, load_15 = os.getloadavg()
-        cores = os.cpu_count() or 1
-        lines.append(
-            f"📈 Средняя нагрузка: <b>{load_1:.2f} / {load_5:.2f} / {load_15:.2f}</b> "
-            f"(1 / 5 / 15 мин., ядер: {cores})"
-        )
-    except (OSError, AttributeError):
-        pass
+        lines.append(f"{cpu_icon} CPU (снимок хоста): <b>{cpu_percent:.1f}%</b>")
 
     process_rss, memory_used, memory_total = _read_memory_info()
     if process_rss is not None:
@@ -246,16 +234,6 @@ async def _technical_health_text(bot) -> str:
     uptime = (f"{days} дн. " if days else "") + f"{hours:02}:{minutes:02}:{seconds:02}"
     lines.extend(["", f"⏱ Время работы процесса: <b>{uptime}</b>"])
 
-    try:
-        disk = shutil.disk_usage("/")
-        disk_percent = disk.used / disk.total * 100 if disk.total else 0
-        disk_icon = "🟢" if disk_percent < 80 else "🟡" if disk_percent < 90 else "🔴"
-        lines.append(
-            f"{disk_icon} Диск: <b>{disk.free / (1024 ** 3):.2f} GiB свободно</b> "
-            f"из {disk.total / (1024 ** 3):.2f} GiB"
-        )
-    except OSError:
-        lines.append("💽 Диск: <i>метрика недоступна</i>")
 
     lines.extend(["", "🗄 <b>База данных PostgreSQL</b>"])
     try:
@@ -268,6 +246,12 @@ async def _technical_health_text(bot) -> str:
         db_icon = "🟢" if db_result == 1 and db_ms < 500 else "🟡"
         lines.append(f"{db_icon} Подключение: <b>работает</b> · ответ <b>{db_ms:.0f} мс</b>")
         lines.append(f"🔌 Пул соединений: <b>{pool_size - pool_idle} занято / {pool_size} всего</b>")
+        ticket_counts = await pool.fetchrow(
+            "SELECT COUNT(*) FILTER (WHERE status IN ('new', 'in_progress', 'waiting')) AS active, COUNT(*) FILTER (WHERE status = 'new') AS new, COUNT(*) AS total FROM tickets"
+        )
+        activity = await pool.fetchval("SELECT COUNT(*) FROM ticket_messages WHERE created_at >= NOW() - INTERVAL '1 hour'")
+        lines.append(f"🎫 Обращения: <b>{ticket_counts['active']}</b> активных · <b>{ticket_counts['new']}</b> новых · всего <b>{ticket_counts['total']}</b>")
+        lines.append(f"💬 Сообщений в обращениях за час: <b>{activity}</b>")
         if db_ms >= 1000:
             warnings.append("База данных отвечает медленно.")
     except Exception as exc:
@@ -312,7 +296,7 @@ async def _technical_health_text(bot) -> str:
     else:
         lines.append("🟢 Критичных проблем по доступным проверкам не обнаружено.")
 
-    lines.extend(["", "<i>Показатели обновляются при каждом нажатии кнопки. CPU — снимок хоста, не отдельная метрика тарифа Render.</i>"])
+    lines.extend(["", "<i>Показатели обновляются при каждом нажатии. CPU — снимок хоста, а не отдельная метрика тарифа Render.</i>"])
     return "\n".join(lines)
 
 
