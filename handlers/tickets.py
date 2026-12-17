@@ -213,6 +213,9 @@ async def receive_ticket_attachment(message: Message, state: FSMContext) -> None
 
 @router.callback_query(F.data == "ticket:attachments_done")
 async def finish_ticket_attachments(callback: CallbackQuery, state: FSMContext) -> None:
+    if await state.get_state() != TicketForm.waiting_for_attachments.state:
+        await callback.answer("Этап вложений уже завершён. Начните обращение заново.", show_alert=True)
+        return
     data = await state.get_data()
     required = ("category", "game_nick", "subject", "description")
     if not all(data.get(key) for key in required):
@@ -235,6 +238,9 @@ async def finish_ticket_attachments(callback: CallbackQuery, state: FSMContext) 
 
 @router.callback_query(F.data == "ticket:submit")
 async def submit_ticket(callback: CallbackQuery, state: FSMContext) -> None:
+    if await state.get_state() != TicketForm.waiting_for_confirmation.state:
+        await callback.answer("Сначала завершите оформление обращения.", show_alert=True)
+        return
     data = await state.get_data()
     required = ("category", "game_nick", "subject", "description")
     if not all(data.get(key) for key in required):
