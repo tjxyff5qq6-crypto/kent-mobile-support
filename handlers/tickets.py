@@ -618,19 +618,37 @@ async def my_ticket_view(callback: CallbackQuery) -> None:
         "<b>Переписка:</b>\n"
     )
     if messages:
+        entries = []
         for item in messages:
             role = "Вы" if item["sender_role"] == "user" else "Поддержка KENT MOBILE"
-            body = html.escape(item["body"] or "")
+            raw_body = (item["body"] or "").strip()
+            # Keep the history screen within Telegram's 4096-character limit.
+            # The full text remains available in the original chat messages.
+            shortened = len(raw_body) > 350
+            body = html.escape(raw_body[:350])
+            if shortened:
+                body += "…"
             if item["file_type"] == "photo":
-                body += "\n📷 Фото"
+                body += "\\n📷 Фото"
             elif item["file_type"] == "document":
-                body += "\n📎 Документ"
+                body += "\\n📎 Документ"
             stamp = item["created_at"].strftime("%d.%m %H:%M")
-            text += f"\n<b>{role}</b> · {stamp}\n{body or '[вложение]'}\n"
+            entries.append(f"\\n<b>{role}</b> · {stamp}\\n{body or '[вложение]'}\\n")
+
+        # Prefer the newest messages if the combined history is too long.
+        selected = []
+        remaining = 3500
+        for entry in reversed(entries):
+            if len(entry) > remaining:
+                break
+            selected.append(entry)
+            remaining -= len(entry)
+        selected.reverse()
+        if len(selected) < len(entries):
+            text += "\\nПоказана часть переписки: более ранние сообщения скрыты.\\n"
+        text += "".join(selected)
     else:
-        text += "\nСообщений пока нет."
-    if len(messages) == 15:
-        text += "\n\nПоказаны последние 15 сообщений."
+        text += "\\nСообщений пока нет."
     if callback.message:
         await _edit_user_callback_message(
             callback,
@@ -725,36 +743,44 @@ async def save_ticket_reply(message: Message, state: FSMContext) -> None:
     target_chat_id = ticket["staff_chat_id"] or settings.staff_channel_id
     if target_chat_id:
         notification_text = (
-            f"💬 <b>Новое сообщение по обращению #{ticket_id}</b>\n"
+            f"💬 <b>Новое сообщение по обращению #{ticket_id}</b>\\n"
             f"Пользователь: <code>{message.from_user.id}</code>"
-            + (f"\n\n{html.escape(body)}" if body else "")
+            + (f"\\n\\n{html.escape(body)}" if body else "")
         )
         try:
             reply_id = ticket["staff_message_id"] if ticket["staff_chat_id"] else None
-            if file_id and file_type == "photo":
-                sent_media = await message.bot.send_photo(
-                    target_chat_id, file_id,
-                    caption=f"💬 Новое сообщение по обращению #{ticket_id}",
-                    reply_to_message_id=reply_id,
+            if file_id and file_type in ("photo", "document"):
+                caption = (
+                    f"💬 Новое сообщение по обращению #{ticket_id}\\n"
+                    f"Пользователь: {message.from_user.id}"
                 )
-                if body:
-                    await message.bot.send_message(
-                        target_chat_id, notification_text,
-                        reply_to_message_id=sent_media.message_id,
+                escaped_body = html.escape(body)
+                body_in_caption = bool(body) and len(caption) + 2 + len(escaped_body) <= 1024
+                if body_in_caption:
+                    caption += f"\\n\\n{escaped_body}"
+
+                if file_type == "photo":
+                    sent_media = await message.bot.send_photo(
+                        target_chat_id, file_id, caption=caption,
+                        reply_to_message_id=reply_id,
                     )
-            elif file_id and file_type == "document":
-                sent_media = await message.bot.send_document(
-                    target_chat_id, file_id,
-                    caption=f"💬 Новое сообщение по обращению #{ticket_id}",
-                    reply_to_message_id=reply_id,
-                )
-                if body:
+                else:
+                    sent_media = await message.bot.send_document(
+                        target_chat_id, file_id, caption=caption,
+                        reply_to_message_id=reply_id,
+                    )
+
+                # Long text cannot fit in Telegram's media caption.
+                if body and not body_in_caption:
                     await message.bot.send_message(
-                        target_chat_id, notification_text,
+                        target_chat_id, html.escape(body),
                         reply_to_message_id=sent_media.message_id,
                     )
             else:
-                await message.bot.send_message(target_chat_id, notification_text, reply_to_message_id=reply_id)
+                await message.bot.send_message(
+                    target_chat_id, notification_text,
+                    reply_to_message_id=reply_id,
+                )
             delivered = True
         except Exception:
             logger.exception("Could not notify staff about user message for ticket #%s", ticket_id)
