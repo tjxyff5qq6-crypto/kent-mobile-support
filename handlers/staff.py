@@ -48,16 +48,17 @@ async def _staff_notice(callback: CallbackQuery, text: str, show_alert: bool = F
         logger.info("Could not send staff notice to user %s", callback.from_user.id)
 
 
-async def _is_staff(user_id: int) -> bool:
-    settings = load_settings()
-    if user_id in settings.owner_ids:
-        return True
-    pool = get_pool()
-    role = await pool.fetchval(
+async def _staff_role(user_id: int) -> str | None:
+    if user_id in load_settings().owner_ids:
+        return "owner"
+    return await get_pool().fetchval(
         "SELECT role FROM staff WHERE telegram_id = $1",
         user_id,
     )
-    return role in ("owner", "admin", "specialist")
+
+
+async def _is_staff(user_id: int) -> bool:
+    return await _staff_role(user_id) in ("owner", "admin", "specialist")
 
 
 def _ticket_keyboard(ticket_id: int, status: str, assigned_to: int | None) -> InlineKeyboardMarkup:
@@ -182,8 +183,9 @@ async def staff_ticket_action(callback: CallbackQuery, state: FSMContext) -> Non
         if row is None:
             await _staff_notice(callback, "Обращение не найдено.", show_alert=True)
             return
-        if row["assigned_to"] != callback.from_user.id:
-            await _staff_notice(callback, "Ответить может только назначенный сотрудник.", show_alert=True)
+        role = await _staff_role(callback.from_user.id)
+        if row["assigned_to"] != callback.from_user.id and role not in ("owner", "admin"):
+            await _staff_notice(callback, "Специалист может отвечать только в назначенных ему обращениях.", show_alert=True)
             return
         if row["status"] not in ACTIVE_STATUSES:
             await _staff_notice(callback, "Обращение уже закрыто.", show_alert=True)
@@ -234,8 +236,9 @@ async def staff_ticket_action(callback: CallbackQuery, state: FSMContext) -> Non
                 if current["status"] not in ACTIVE_STATUSES:
                     await _staff_notice(callback, "Обращение уже закрыто.", show_alert=True)
                     return
-                if current["assigned_to"] != callback.from_user.id:
-                    await _staff_notice(callback, "Изменить статус может только назначенный сотрудник.", show_alert=True)
+                role = await _staff_role(callback.from_user.id)
+                if current["assigned_to"] != callback.from_user.id and role not in ("owner", "admin"):
+                    await _staff_notice(callback, "Специалист может менять статус только назначенного ему обращения.", show_alert=True)
                     return
                 old_status = current["status"]
                 closed_at = "NOW()" if new_status in ("resolved", "rejected", "closed") else "NULL"
@@ -331,9 +334,15 @@ async def send_staff_reply(message: Message, state: FSMContext) -> None:
                 "SELECT user_id, assigned_to, status FROM tickets WHERE id = $1 FOR UPDATE",
                 ticket_id,
             )
-            if ticket is None or ticket["assigned_to"] != staff_id or ticket["status"] not in ACTIVE_STATUSES:
+            role = await _staff_role(staff_id)
+            can_manage_any = role in ("owner", "admin")
+            if (
+                ticket is None
+                or (ticket["assigned_to"] != staff_id and not can_manage_any)
+                or ticket["status"] not in ACTIVE_STATUSES
+            ):
                 await state.clear()
-                await message.answer("Обращение уже изменилось или больше не назначено вам.")
+                await message.answer("Обращение уже изменилось или у вас нет прав для ответа.")
                 return
             await conn.execute(
                 """INSERT INTO ticket_messages
