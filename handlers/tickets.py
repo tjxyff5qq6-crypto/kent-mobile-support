@@ -382,13 +382,13 @@ async def submit_ticket(callback: CallbackQuery, state: FSMContext) -> None:
         try:
             nick = html.escape(data["game_nick"])
             card_text = (
-                f"📨 <b>Новое обращение #{ticket_id}</b>\\n\\n"
-                f"Категория: <b>{html.escape(data['category'])}</b>\\n"
-                f"Пользователь: <code>{user_id}</code>\\n"
-                f"Игровой ник: <b>{nick}</b>\\n"
-                f"Тема: <b>{html.escape(data['subject'])}</b>\\n\\n"
-                f"{html.escape(data['description'])}\\n\\n"
-                "Статус: <b>Новое</b>\\nОтветственный: не назначен"
+                f"📨 <b>Новое обращение #{ticket_id}</b>\n\n"
+                f"Категория: <b>{html.escape(data['category'])}</b>\n"
+                f"Пользователь: <code>{user_id}</code>\n"
+                f"Игровой ник: <b>{nick}</b>\n"
+                f"Тема: <b>{html.escape(data['subject'])}</b>\n\n"
+                f"{html.escape(data['description'])}\n\n"
+                "Статус: <b>Новое</b>\nОтветственный: не назначен"
             )
             staff_message = await callback.bot.send_message(
                 settings.staff_channel_id,
@@ -435,11 +435,11 @@ async def submit_ticket(callback: CallbackQuery, state: FSMContext) -> None:
         await state.clear()
         if callback.message:
             notice = f"✅ Обращение <b>#{ticket_id}</b> сохранено."
-            notice += "\\nСотрудники уведомлены." if staff_notified else (
-                "\\n⚠️ Обращение сохранено, но уведомление в служебный канал не доставлено."
+            notice += "\nСотрудники уведомлены." if staff_notified else (
+                "\n⚠️ Обращение сохранено, но уведомление в служебный канал не доставлено."
             )
             if staff_notified and attachments and not attachments_forwarded:
-                notice += "\\n⚠️ Не все вложения удалось переслать сотрудникам."
+                notice += "\n⚠️ Не все вложения удалось переслать сотрудникам."
             await _edit_user_callback_message(
                 callback,
                 notice,
@@ -629,11 +629,11 @@ async def my_ticket_view(callback: CallbackQuery) -> None:
             if shortened:
                 body += "…"
             if item["file_type"] == "photo":
-                body += "\\n📷 Фото"
+                body += "\n📷 Фото"
             elif item["file_type"] == "document":
-                body += "\\n📎 Документ"
+                body += "\n📎 Документ"
             stamp = item["created_at"].strftime("%d.%m %H:%M")
-            entries.append(f"\\n<b>{role}</b> · {stamp}\\n{body or '[вложение]'}\\n")
+            entries.append(f"\n<b>{role}</b> · {stamp}\n{body or '[вложение]'}\n")
 
         # Prefer the newest messages if the combined history is too long.
         selected = []
@@ -645,10 +645,10 @@ async def my_ticket_view(callback: CallbackQuery) -> None:
             remaining -= len(entry)
         selected.reverse()
         if len(selected) < len(entries):
-            text += "\\nПоказана часть переписки: более ранние сообщения скрыты.\\n"
+            text += "\nПоказана часть переписки: более ранние сообщения скрыты.\n"
         text += "".join(selected)
     else:
-        text += "\\nСообщений пока нет."
+        text += "\nСообщений пока нет."
     if callback.message:
         await _edit_user_callback_message(
             callback,
@@ -743,21 +743,21 @@ async def save_ticket_reply(message: Message, state: FSMContext) -> None:
     target_chat_id = ticket["staff_chat_id"] or settings.staff_channel_id
     if target_chat_id:
         notification_text = (
-            f"💬 <b>Новое сообщение по обращению #{ticket_id}</b>\\n"
+            f"💬 <b>Новое сообщение по обращению #{ticket_id}</b>\n"
             f"Пользователь: <code>{message.from_user.id}</code>"
-            + (f"\\n\\n{html.escape(body)}" if body else "")
+            + (f"\n\n{html.escape(body)}" if body else "")
         )
         try:
             reply_id = ticket["staff_message_id"] if ticket["staff_chat_id"] else None
             if file_id and file_type in ("photo", "document"):
                 caption = (
-                    f"💬 Новое сообщение по обращению #{ticket_id}\\n"
+                    f"💬 Новое сообщение по обращению #{ticket_id}\n"
                     f"Пользователь: {message.from_user.id}"
                 )
                 escaped_body = html.escape(body)
                 body_in_caption = bool(body) and len(caption) + 2 + len(escaped_body) <= 1024
                 if body_in_caption:
-                    caption += f"\\n\\n{escaped_body}"
+                    caption += f"\n\n{escaped_body}"
 
                 if file_type == "photo":
                     sent_media = await message.bot.send_photo(
