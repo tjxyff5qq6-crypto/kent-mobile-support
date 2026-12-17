@@ -47,6 +47,15 @@ async def begin_ticket(callback: CallbackQuery, state: FSMContext) -> None:
         return
 
     pool = get_pool()
+    intake_paused = await pool.fetchval(
+        "SELECT value FROM app_settings WHERE key = 'intake_paused'"
+    )
+    if intake_paused == "true":
+        await callback.answer(
+            "Приём новых обращений временно приостановлен. Попробуйте позже.",
+            show_alert=True,
+        )
+        return
     restriction = await pool.fetchrow(
         """SELECT is_blacklisted, blocked_until, reason
            FROM user_restrictions
@@ -195,6 +204,12 @@ async def submit_ticket(callback: CallbackQuery, state: FSMContext) -> None:
             async with conn.transaction():
                 # Serialize submissions by the same user so limits cannot be bypassed by double taps.
                 await conn.execute("SELECT pg_advisory_xact_lock($1)", user_id)
+
+                intake_paused = await conn.fetchval(
+                    "SELECT value FROM app_settings WHERE key = 'intake_paused'"
+                )
+                if intake_paused == "true":
+                    raise ValueError("Приём новых обращений временно приостановлен. Попробуйте позже.")
 
                 restriction = await conn.fetchrow(
                     """SELECT is_blacklisted, blocked_until, reason
