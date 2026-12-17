@@ -16,6 +16,14 @@ from handlers.staff import _refresh_card
 router = Router()
 
 
+def _role_label(role: str | None) -> str:
+    return {
+        "owner": "Владелец",
+        "admin": "Администратор",
+        "specialist": "Специалист",
+    }.get(role or "", "Сотрудник")
+
+
 def _owner_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(
@@ -96,7 +104,7 @@ async def _staff_stats_text() -> str:
             name = row["first_name"] or row["username"] or "Сотрудник"
             if row["username"]:
                 name = f"{name} (@{row['username']})"
-            role = row["role"] or "сотрудник"
+            role = _role_label(row["role"])
             rating = (
                 f"{row['average_rating']}/5"
                 if row["average_rating"] is not None
@@ -130,7 +138,10 @@ async def owner_panel(message: Message) -> None:
         "Разблокировка: <code>/unblock ID</code>\n"
         "Добавить сотрудника: <code>/staff_add ID specialist</code> или <code>/staff_add ID admin</code>\n"
         "Удалить сотрудника: <code>/staff_remove ID</code>\n"
-        "Переназначить обращение: <code>/reassign TICKET_ID STAFF_ID</code>",
+        "Переназначить обращение: <code>/reassign TICKET_ID STAFF_ID</code>\n\n"
+        "👑 Владелец — полный контроль.\n"
+        "🛡 Администратор — все обращения, ответы и статусы.\n"
+        "🧩 Специалист — только назначенные ему обращения.",
         reply_markup=_owner_keyboard(),
     )
 
@@ -178,7 +189,10 @@ async def owner_panel_callback(callback: CallbackQuery) -> None:
             "Разблокировка: <code>/unblock ID</code>\n"
             "Добавить сотрудника: <code>/staff_add ID specialist</code>\n"
             "Удалить сотрудника: <code>/staff_remove ID</code>\n"
-            "Переназначить: <code>/reassign TICKET_ID STAFF_ID</code>",
+            "Переназначить: <code>/reassign TICKET_ID STAFF_ID</code>\n\n"
+            "👑 Владелец — полный контроль.\n"
+            "🛡 Администратор — все обращения, ответы и статусы.\n"
+            "🧩 Специалист — только назначенные ему обращения.",
             reply_markup=_owner_keyboard(),
         )
 
@@ -376,14 +390,17 @@ async def owner_staff_list(callback: CallbackQuery) -> None:
         if row["username"]:
             name += f" (@{row['username']})"
         lines.append(
-            f"• <b>{html.escape(name)}</b> — {html.escape(row['role'])}\n"
+            f"• <b>{html.escape(name)}</b> — {html.escape(_role_label(row['role']))}\n"
             f"ID: <code>{row['telegram_id']}</code>"
         )
     if not rows:
         lines.append("В таблице пока нет сотрудников. Владельцы из OWNER_IDS имеют доступ автоматически.")
     lines.append(
         "\nДобавить: <code>/staff_add ID specialist</code> или <code>/staff_add ID admin</code>\n"
-        "Удалить: <code>/staff_remove ID</code>"
+        "Удалить: <code>/staff_remove ID</code>\n\n"
+        "👑 Владелец — полный контроль.\n"
+        "🛡 Администратор — все обращения, ответы и статусы.\n"
+        "🧩 Специалист — только назначенные ему обращения."
     )
     if callback.message:
         await callback.message.answer(
@@ -425,7 +442,8 @@ async def owner_add_staff(message: Message) -> None:
         message.from_user.id, user_id, role,
     )
     await message.answer(
-        f"✅ Сотрудник <code>{user_id}</code> добавлен с ролью <b>{role}</b>."
+        f"✅ Сотрудник <code>{user_id}</code> добавлен. Роль: <b>{_role_label(role)}</b>.\n"
+        + ("Доступ ко всем обращениям." if role == "admin" else "Доступ только к назначенным обращениям.")
     )
 
 
