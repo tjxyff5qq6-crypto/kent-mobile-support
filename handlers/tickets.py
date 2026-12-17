@@ -557,8 +557,19 @@ USER_STATUS_LABELS = {
 }
 
 
-def _my_ticket_keyboard(ticket_id: int, status: str) -> InlineKeyboardMarkup:
+def _my_ticket_keyboard(
+    ticket_id: int,
+    status: str,
+    attachments: list[tuple[int, str]] | None = None,
+) -> InlineKeyboardMarkup:
     rows = []
+    if attachments:
+        for message_id, file_type in attachments:
+            label = "📷 Открыть фото" if file_type == "photo" else "📎 Открыть документ"
+            rows.append([InlineKeyboardButton(
+                text=label,
+                callback_data=f"myticket:file:{ticket_id}:{message_id}",
+            )])
     if status in OPEN_STATUSES:
         rows.append([InlineKeyboardButton(
             text="✉️ Написать сообщение",
@@ -638,7 +649,7 @@ async def my_ticket_view(callback: CallbackQuery) -> None:
         return
 
     messages = await pool.fetch(
-        """SELECT sender_role, body, telegram_file_id, file_type, created_at
+        """SELECT id, sender_role, body, telegram_file_id, file_type, created_at
            FROM ticket_messages WHERE ticket_id = $1
            ORDER BY created_at DESC LIMIT 15""",
         ticket_id,
@@ -689,8 +700,57 @@ async def my_ticket_view(callback: CallbackQuery) -> None:
         await _edit_user_callback_message(
             callback,
             text,
-            reply_markup=_my_ticket_keyboard(ticket_id, ticket["status"]),
+            reply_markup=_my_ticket_keyboard(
+                ticket_id,
+                ticket["status"],
+                [
+                    (item["id"], item["file_type"])
+                    for item in messages
+                    if item["telegram_file_id"] and item["file_type"] in ("photo", "document")
+                ],
+            ),
         )
+
+
+@router.callback_query(F.data.startswith("myticket:file:"))
+async def my_ticket_open_attachment(callback: CallbackQuery) -> None:
+    parts = (callback.data or "").split(":")
+    if len(parts) != 4:
+        await callback.answer("Некорректное вложение.", show_alert=True)
+        return
+    try:
+        ticket_id = int(parts[2])
+        message_id = int(parts[3])
+    except ValueError:
+        await callback.answer("Некорректное вложение.", show_alert=True)
+        return
+
+    row = await get_pool().fetchrow(
+        """SELECT tm.telegram_file_id, tm.file_type
+           FROM ticket_messages tm
+           JOIN tickets t ON t.id = tm.ticket_id
+           WHERE tm.id = $1 AND tm.ticket_id = $2 AND t.user_id = $3""",
+        message_id, ticket_id, callback.from_user.id,
+    )
+    if row is None or not row["telegram_file_id"]:
+        await callback.answer("Вложение не найдено.", show_alert=True)
+        return
+
+    await callback.answer()
+    caption = f"Вложение из обращения #{ticket_id}"
+    try:
+        if row["file_type"] == "photo":
+            await callback.bot.send_photo(callback.from_user.id, row["telegram_file_id"], caption=caption)
+        elif row["file_type"] == "document":
+            await callback.bot.send_document(callback.from_user.id, row["telegram_file_id"], caption=caption)
+        else:
+            await callback.answer("Неподдерживаемый тип вложения.", show_alert=True)
+    except Exception:
+        logger.exception("Could not resend attachment %s from ticket #%s", message_id, ticket_id)
+        try:
+            await callback.bot.send_message(callback.from_user.id, "Не удалось открыть вложение. Попробуйте позже.")
+        except Exception:
+            pass
 
 
 @router.callback_query(F.data.startswith("myticket:reply:"))
