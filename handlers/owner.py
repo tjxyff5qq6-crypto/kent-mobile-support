@@ -543,14 +543,14 @@ async def owner_feedback(callback: CallbackQuery) -> None:
                   u.first_name, u.username
            FROM ticket_ratings r
            LEFT JOIN users u ON u.telegram_id = r.user_id
-           ORDER BY r.created_at DESC LIMIT 20"""
+           ORDER BY r.created_at DESC LIMIT 10"""
     )
     lines = ["💬 <b>Отзывы пользователей KENT MOBILE</b>", ""]
     for row in rows:
         author = row["first_name"] or row["username"] or "Пользователь"
         if row["username"]:
             author += f" (@{row['username']})"
-        comment = html.escape(row["comment"] or "Комментарий не оставлен")
+        comment = html.escape((row["comment"] or "Комментарий не оставлен")[:180])
         lines.append(
             f"Обращение <b>#{row['ticket_id']}</b> · {'⭐' * row['rating']}\n"
             f"Пользователь: {html.escape(author)}\n"
