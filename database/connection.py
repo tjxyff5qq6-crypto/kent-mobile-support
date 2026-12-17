@@ -96,6 +96,13 @@ async def init_schema(pool: asyncpg.Pool) -> None:
         updated_by BIGINT,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+
+    CREATE TABLE IF NOT EXISTS app_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_by BIGINT,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
     """
     async with pool.acquire() as conn:
         await conn.execute(schema)
