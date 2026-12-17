@@ -3,7 +3,7 @@ import re
 from urllib.parse import urlsplit
 
 
-_URL_RE = re.compile(r"""https?://[^\\s<>\\"']+""", re.IGNORECASE)
+_URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 _TRAILING_PUNCTUATION = ".,!?;:)]}»"
 
 
