@@ -163,7 +163,10 @@ async def owner_panel_callback(callback: CallbackQuery) -> None:
         await callback.message.answer(
             "🛡 <b>Панель владельца KENT MOBILE</b>\n\n"
             "Блокировка: <code>/block ID причина</code>\n"
-            "Разблокировка: <code>/unblock ID</code>",
+            "Разблокировка: <code>/unblock ID</code>\n"
+            "Добавить сотрудника: <code>/staff_add ID specialist</code>\n"
+            "Удалить сотрудника: <code>/staff_remove ID</code>\n"
+            "Переназначить: <code>/reassign TICKET_ID STAFF_ID</code>",
             reply_markup=_owner_keyboard(),
         )
 
