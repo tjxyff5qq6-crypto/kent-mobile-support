@@ -440,14 +440,29 @@ async def submit_ticket(callback: CallbackQuery, state: FSMContext) -> None:
             )
             if staff_notified and attachments and not attachments_forwarded:
                 notice += "\\n⚠️ Не все вложения удалось переслать сотрудникам."
-            await callback.message.answer(notice)
+            await _edit_user_callback_message(
+                callback,
+                notice,
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="📂 Мои обращения", callback_data="my_tickets")],
+                    [InlineKeyboardButton(text="⬅️ Главное меню", callback_data="main_menu")],
+                ]),
+            )
     except ValueError as exc:
         if callback.message:
-            await callback.message.answer(f"⚠️ {html.escape(str(exc))}")
+            await _edit_user_callback_message(
+                callback,
+                f"⚠️ {html.escape(str(exc))}",
+                reply_markup=main_menu(),
+            )
     except Exception:
         logger.exception("Could not create ticket for user %s", user_id)
         if callback.message:
-            await callback.message.answer("⚠️ Не удалось сохранить обращение. Попробуйте позже.")
+            await _edit_user_callback_message(
+                callback,
+                "⚠️ Не удалось сохранить обращение. Попробуйте позже.",
+                reply_markup=main_menu(),
+            )
 
 
 @router.callback_query(F.data == "ticket:cancel")
